@@ -356,6 +356,22 @@ registry it names) are signed: `devkit registry keygen` (once; private key in
 `internal/registry/pubkey.go`), `devkit registry sign` after every edit,
 `devkit registry verify` is what lint rule `registry-signed` runs. The rule
 cannot be disabled from devkit.yaml. Rotating the key is a new devkit release.
+
+Since v0.37.0 signing is for a person (`cmd/registry_sign.go`,
+`internal/registry/key.go`). AI agents write most of the services and run as
+the owner's account, so the 0600 key was theirs to use. `devkit registry
+passwd` seals the key with a passphrase (argon2id, AES-256-GCM); that is the
+protection. The terminal check in `sign` is only a fence, a program can open a
+pseudo-terminal, so do not add a `--yes` and do not take the passphrase from a
+flag, a file or the environment. `sign` shows the diff since the last
+signature, and finds the signed text in git by the sha256 in a *valid*
+`registry.sig`, not by the commit that last touched it (an edit of both files
+in one commit would show nothing); the diff runs without the repository's
+external diff and textconv, unprintable characters are written as escapes, and
+a registry that changes while the question stands is not signed. Never run
+`sign` or `passwd` with the owner's real key when testing: `--key` and `--idl`
+take throwaway ones.
+
 `sign` / `verify` run from the project directory (`<project>/idl`) or from inside
 the IDL repository (its rules file is also a devkit.yaml, so `workspace.Find`
 stops there: `cmd/registry.go:registryIDLDir` tells the two apart by the `idl/`
@@ -363,6 +379,19 @@ subdirectory, then by the `lint:` section). `verify` refuses a directory without
 a rules file; the lint rule still passes there (nothing registered). v0.36.1
 fixed both: before it, `verify` inside `idl/` looked at `idl/idl` and printed
 "signed and unchanged" for a directory that does not exist.
+
+## Lint rules local-loopback and auto-time-default (v0.37.0)
+
+`local-loopback` (`internal/lint/localaddr.go`)
+reads `conf/local.yaml` only: dev, uat and prod run in containers and have to
+listen on every interface. An address that names an interface is left alone.
+Registering 127.0.0.1 in Nacos is fine because a laptop only registers in a
+Nacos on the laptop (kit-common `nacosx.CheckRegistration`), and `devkit
+takeover` forwards to 127.0.0.1 anyway. `auto-time-default`
+(`internal/lint/autotime.go`) parses the structs of the service and of the
+project's `lib/` (`Options.LibDir`); with `lint.model_owners` a lib table is
+reported to its owner only. It follows GORM's own rule, names included: a field
+called CreatedAt or UpdatedAt is an automatic time without any tag.
 
 ## Deploy-check permission registry (2026-11-03)
 

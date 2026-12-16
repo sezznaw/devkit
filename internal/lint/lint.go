@@ -63,6 +63,8 @@ type Options struct {
 	// ProjectDir is the project directory holding the kit-common/ checkout;
 	// "" skips the common-checkout rule (set it for one service of a run).
 	ProjectDir string
+	// LibDir is the project's lib/ (the table structs); "" leaves it unread.
+	LibDir string
 	// PlayerGateways 是玩家网关的服务名（idl/devkit.yaml 的 lint.player_gateways，本项目是 ser-api）：
 	// 它们调得到的 RPC 方法不能按请求体的 uid 办事（规则 rpc-uid-from-ctx）。空表示不跑这条规则。
 	PlayerGateways []string
@@ -120,6 +122,8 @@ func Run(o Options) ([]Finding, error) {
 	}
 	out = append(out, checkFrameworkFiles(o.Root, m)...)
 	out = append(out, checkConfYAML(o.Root)...)
+	out = append(out, checkLocalLoopback(o.Root)...)
+	out = append(out, checkAutoTimeDefault(o.Root, o.LibDir, service, goFiles, o.ModelOwners)...)
 	out = append(out, checkCommonVersion(o.Root, m)...)
 	out = append(out, checkCommonCheckout(o.ProjectDir)...)
 	out = append(out, checkTests(o.Root)...)

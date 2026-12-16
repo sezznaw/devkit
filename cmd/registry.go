@@ -50,8 +50,14 @@ is signed, so a self-granted read of another service's keys is caught at push,
 not when NOPERM shows up on dev.
 
   devkit registry keygen   one-time: write the private key, print the public key to compile in
+  devkit registry passwd   put a passphrase on the private key, or change it
   devkit registry sign     after editing the registries: rewrite idl/registry.sig
   devkit registry verify   what lint does; exit 1 with the reason when the signature does not match
+
+sign is for a person: it shows what changed since the last signature, asks, and
+refuses to run without a terminal. A key without a passphrase can be read and
+used by every program its owner runs, an AI agent among them; one with a
+passphrase cannot.
 
 --idl defaults to <project>/idl when run inside the project directory, else to the
 current directory.`,
@@ -90,52 +96,61 @@ func registryIDLDir() (string, error) {
 	return "", fmt.Errorf("pass --idl <dir>: not inside the project directory and no %s here", registry.RulesFile)
 }
 
+// registryKeyPath is --key, or where keygen puts the key.
+func registryKeyPath() (string, error) {
+	if registryFlags.key != "" {
+		return registryFlags.key, nil
+	}
+	return registry.DefaultKeyPath()
+}
+
 var registryKeygenCmd = &cobra.Command{
 	Use:   "keygen",
 	Short: "Create the signing key (refuses to overwrite) and print the public key",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		path := registryFlags.key
-		if path == "" {
-			p, err := registry.DefaultKeyPath()
-			if err != nil {
-				return err
-			}
-			path = p
+		path, err := registryKeyPath()
+		if err != nil {
+			return err
 		}
 		pub, err := registry.Keygen(path)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("private key written to %s (mode 0600; back it up, it is the only copy)\n", path)
+		fmt.Println("put a passphrase on it, or every program you run can sign with it: devkit registry passwd")
 		fmt.Printf("public key (put it in internal/registry/pubkey.go and release devkit):\n%s\n", pub)
 		return nil
 	},
 }
 
+var registryPasswdCmd = &cobra.Command{
+	Use:   "passwd",
+	Short: "Put a passphrase on the signing key, or change it",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		path, err := registryKeyPath()
+		if err != nil {
+			return err
+		}
+		return setPassphrase(stdAsker(), os.Stdout, path)
+	},
+}
+
 var registrySignCmd = &cobra.Command{
 	Use:   "sign",
-	Short: "Sign the current registries into idl/registry.sig",
+	Short: "Show what changed in the registries, ask, and sign them into idl/registry.sig",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir, err := registryIDLDir()
 		if err != nil {
 			return err
 		}
-		path := registryFlags.key
-		if path == "" {
-			p, err := registry.DefaultKeyPath()
-			if err != nil {
-				return err
-			}
-			path = p
-		}
-		files, err := registry.Sign(dir, path)
+		path, err := registryKeyPath()
 		if err != nil {
 			return err
 		}
-		fmt.Printf("signed %s -> %s\n", strings.Join(files, ", "), filepath.Join(dir, registry.SigFile))
-		return nil
+		return signRegistries(stdAsker(), os.Stdout, dir, path, registry.TeamPublicKey())
 	},
 }
 
@@ -170,6 +185,6 @@ var registryVerifyCmd = &cobra.Command{
 func init() {
 	registryCmd.PersistentFlags().StringVar(&registryFlags.idl, "idl", "", "IDL directory (default: <project>/idl, or .)")
 	registryCmd.PersistentFlags().StringVar(&registryFlags.key, "key", "", "private key file (default: ~/.config/devkit/registry.key)")
-	registryCmd.AddCommand(registryKeygenCmd, registrySignCmd, registryVerifyCmd)
+	registryCmd.AddCommand(registryKeygenCmd, registryPasswdCmd, registrySignCmd, registryVerifyCmd)
 	rootCmd.AddCommand(registryCmd)
 }

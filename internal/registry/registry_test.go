@@ -48,7 +48,14 @@ func TestSignAndVerify(t *testing.T) {
 	if err := Verify(idl, pub); err == nil || !strings.Contains(err.Error(), "没有签名") {
 		t.Fatalf("unsigned registries are a finding: %v", err)
 	}
-	files, err := Sign(idl, key)
+	priv, err := LoadPrivateKey(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if LastSigned(idl, pub) != nil {
+		t.Fatal("nothing is signed yet")
+	}
+	files, err := Sign(idl, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +75,14 @@ func TestSignAndVerify(t *testing.T) {
 	if err := Verify(idl, pub); err == nil || !strings.Contains(err.Error(), "redis-keys.txt 签名后被改过") {
 		t.Fatalf("edited registry is a finding: %v", err)
 	}
-	if _, err := Sign(idl, key); err != nil {
+	// What was signed is still known, by hash, after the edit; not to another key.
+	if last := LastSigned(idl, pub); len(last) != 2 || last["redis-keys.txt"] == "" {
+		t.Fatalf("last signed: %v", last)
+	}
+	if other, _, _ := ed25519.GenerateKey(nil); LastSigned(idl, other) != nil {
+		t.Fatal("a signature by another key approves nothing")
+	}
+	if _, err := Sign(idl, priv); err != nil {
 		t.Fatal(err)
 	}
 	if err := Verify(idl, pub); err != nil {
@@ -82,7 +96,7 @@ func TestSignAndVerify(t *testing.T) {
 	}
 
 	// A signature by another key is not the team's.
-	if _, err := Sign(idl, key); err != nil {
+	if _, err := Sign(idl, priv); err != nil {
 		t.Fatal(err)
 	}
 	otherPub, _, _ := ed25519.GenerateKey(nil)
@@ -92,7 +106,7 @@ func TestSignAndVerify(t *testing.T) {
 
 	// Dropping the key registry from devkit.yaml after signing: the signed set differs.
 	write(t, filepath.Join(idl, "devkit.yaml"), "lint:\n  model_owners:\n    ser-admin: [AdminUser]\n")
-	if _, err := Sign(idl, key); err != nil {
+	if _, err := Sign(idl, priv); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(idl, "devkit.yaml"), "lint:\n  redis_keys: redis-keys.txt\n  model_owners:\n    ser-admin: [AdminUser]\n")
@@ -107,8 +121,12 @@ func TestVerifyWithoutRules(t *testing.T) {
 	if err := Verify(idl, ed25519.PublicKey(make([]byte, ed25519.PublicKeySize))); err != nil {
 		t.Fatalf("a project without devkit.yaml has nothing to protect: %v", err)
 	}
-	if _, err := Sign(idl, "/nonexistent"); err == nil {
-		t.Fatal("signing needs a key")
+	_, priv, _ := ed25519.GenerateKey(nil)
+	if _, err := Sign(idl, priv); err == nil {
+		t.Fatal("there is nothing to sign")
+	}
+	if _, err := LoadPrivateKey("/nonexistent", nil); err == nil || !strings.Contains(err.Error(), "keygen") {
+		t.Fatalf("signing needs a key: %v", err)
 	}
 }
 

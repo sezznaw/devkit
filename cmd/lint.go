@@ -20,7 +20,9 @@ the code. Generic rules, the same in every project: no middleware opened by
 hand (rt.DB, rt.Redis, rt.Kafka, rt.S3, rt.Provider instead), request_id on
 write methods, a comment on every IDL method, framework files untouched, zlog
 for logging, idl.lock current, files as keys (<name>_key in, <name>_url out;
-one GetUploadURL per service, nothing uploaded through the gateway). Project
+one GetUploadURL per service, nothing uploaded through the gateway),
+conf/local.yaml listening on 127.0.0.1 only, no default on a column GORM fills
+with the time (the service's structs and its tables in lib/). Project
 rules, from <idl>/devkit.yaml:
   lint:
     vendor_service: ser-vendor      # third-party calls only here (rule vendor-only; unset: off)
@@ -38,6 +40,7 @@ Run it inside a service (make lint does), or in the project directory for
 every service. A line can opt out of one rule with a comment:
   //devkit:lint-ignore <rule>        (Go)
   // devkit:lint-ignore <rule>       (Thrift)
+  # devkit:lint-ignore <rule>        (conf/local.yaml)
 Exit status 1 when there are findings, so CI stops.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -84,7 +87,11 @@ Exit status 1 when there are findings, so CI stops.`,
 			if i == 0 {
 				pd = projectDir // the kit-common/ checkout is checked once per run
 			}
-			findings, err := lint.Run(lint.Options{Root: root, IDLDir: idlDir, ProjectDir: pd,
+			lib := "" // with model_owners each service answers for its own tables, without it the first one for all
+			if projectDir != "" && (i == 0 || len(rules.Lint.ModelOwners) > 0) {
+				lib = filepath.Join(projectDir, "lib")
+			}
+			findings, err := lint.Run(lint.Options{Root: root, IDLDir: idlDir, ProjectDir: pd, LibDir: lib,
 				VendorService: rules.Lint.VendorService, ReportService: rules.Lint.ReportService, MoneyWords: rules.Lint.MoneyWords, ErrorsFile: rules.Lint.ErrorsFile, ErrorsDir: rules.Lint.ErrorsDir, ErrorRanges: rules.Lint.ErrorRanges, HandlerMethods: rules.Lint.HandlerMethods, PlayerGateways: rules.Lint.PlayerGateways, RedisKeysFile: rules.Lint.RedisKeys, EventProducers: rules.Lint.EventProducers, ModelOwners: rules.Lint.ModelOwners, ModelOwnerExceptions: rules.Lint.ModelOwnerExceptions, VerifyPermsFile: rules.Lint.VerifyPerms, Disable: rules.Lint.Disable})
 			if err != nil {
 				return err

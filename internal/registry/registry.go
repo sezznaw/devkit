@@ -32,10 +32,7 @@ const SigFile = "registry.sig"
 // RulesFile is the project rules file inside the IDL directory (idl/devkit.yaml).
 const RulesFile = "devkit.yaml"
 
-const (
-	formatLine = "devkit-registry-v1"
-	keyPrefix  = "ed25519-seed:"
-)
+const formatLine = "devkit-registry-v1"
 
 // DefaultKeyPath is where `devkit registry keygen` puts the private key and
 // `devkit registry sign` reads it: ~/.config/devkit/registry.key (mode 0600).
@@ -117,30 +114,9 @@ func Keygen(keyPath string) (string, error) {
 	return base64.StdEncoding.EncodeToString(pub), nil
 }
 
-// LoadPrivateKey reads the key written by Keygen.
-func LoadPrivateKey(keyPath string) (ed25519.PrivateKey, error) {
-	data, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("read signing key: %w (run `devkit registry keygen` on the machine that grants ownership)", err)
-	}
-	s := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(s, keyPrefix) {
-		return nil, fmt.Errorf("%s is not a devkit registry key", keyPath)
-	}
-	seed, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, keyPrefix))
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s: bad key", keyPath)
-	}
-	return ed25519.NewKeyFromSeed(seed), nil
-}
-
 // Sign writes idlDir/registry.sig for the current registries with the
-// private key at keyPath. It returns the signed files.
-func Sign(idlDir, keyPath string) ([]string, error) {
-	priv, err := LoadPrivateKey(keyPath)
-	if err != nil {
-		return nil, err
-	}
+// private key. It returns the signed files.
+func Sign(idlDir string, priv ed25519.PrivateKey) ([]string, error) {
 	files, err := Files(idlDir)
 	if err != nil {
 		return nil, err
@@ -184,29 +160,9 @@ func Verify(idlDir string, pub ed25519.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	var signed []string
-	recorded := map[string]string{}
-	var sig []byte
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "" || strings.HasPrefix(line, "#") || line == formatLine:
-		case strings.HasPrefix(line, "sig ed25519:"):
-			sig, err = base64.StdEncoding.DecodeString(strings.TrimPrefix(line, "sig ed25519:"))
-			if err != nil {
-				return fmt.Errorf("idl/%s 的签名行不是 base64", SigFile)
-			}
-		default:
-			f, h, ok := strings.Cut(line, " ")
-			if !ok || !strings.HasPrefix(h, "sha256:") {
-				return fmt.Errorf("idl/%s 第 %q 行看不懂", SigFile, line)
-			}
-			signed = append(signed, f)
-			recorded[f] = strings.TrimPrefix(h, "sha256:")
-		}
-	}
-	if sig == nil {
-		return fmt.Errorf("idl/%s 没有签名行", SigFile)
+	signed, recorded, sig, err := parseSig(string(data))
+	if err != nil {
+		return err
 	}
 	// The signed set must be exactly the current set: a registry added since
 	// the last signing (or one dropped from devkit.yaml) also needs a signature.
@@ -232,4 +188,55 @@ func Verify(idlDir string, pub ed25519.PublicKey) error {
 		return fmt.Errorf("idl/%s 的签名不是用团队的私钥签的", SigFile)
 	}
 	return nil
+}
+
+// parseSig reads registry.sig: the files in the order they were signed, the
+// hash of each, and the signature.
+func parseSig(text string) (signed []string, recorded map[string]string, sig []byte, err error) {
+	recorded = map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#") || line == formatLine:
+		case strings.HasPrefix(line, "sig ed25519:"):
+			sig, err = base64.StdEncoding.DecodeString(strings.TrimPrefix(line, "sig ed25519:"))
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("idl/%s 的签名行不是 base64", SigFile)
+			}
+		default:
+			f, h, ok := strings.Cut(line, " ")
+			if !ok || !strings.HasPrefix(h, "sha256:") {
+				return nil, nil, nil, fmt.Errorf("idl/%s 第 %q 行看不懂", SigFile, line)
+			}
+			signed = append(signed, f)
+			recorded[f] = strings.TrimPrefix(h, "sha256:")
+		}
+	}
+	if sig == nil {
+		return nil, nil, nil, fmt.Errorf("idl/%s 没有签名行", SigFile)
+	}
+	return signed, recorded, sig, nil
+}
+
+// LastSigned is the sha256 (hex) of every registry as it was when the holder
+// of the key last signed, read from registry.sig. It is empty when there is
+// no signature or it is not by that key: then nothing is known to have been
+// approved, whatever the file says.
+func LastSigned(idlDir string, pub ed25519.PublicKey) map[string]string {
+	data, err := os.ReadFile(filepath.Join(idlDir, SigFile))
+	if err != nil {
+		return nil
+	}
+	signed, recorded, sig, err := parseSig(string(data))
+	if err != nil {
+		return nil
+	}
+	text := formatLine + "\n"
+	for _, f := range signed {
+		text += f + " sha256:" + recorded[f] + "\n"
+	}
+	if !ed25519.Verify(pub, []byte(text), sig) {
+		return nil
+	}
+	return recorded
 }
