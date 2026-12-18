@@ -8,9 +8,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The newest patch release of the Go in go.mod, not the go.mod minimum
+      # (go-version-file would install 1.26.0 exactly): patch releases are
+      # security fixes of the standard library, and the release workflow builds
+      # the binaries people download the same way. Raise it with go.mod.
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.26"
+          check-latest: true
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
+      # Known vulnerabilities the CLI's code can reach (v0.38.0 raised x/net
+      # and grpc, which nothing had flagged until a project looked).
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

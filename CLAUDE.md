@@ -429,4 +429,9 @@ where each lives was the owner's decision:
   chose that so that `make lint` and the pre-push hook stay fast and work
   offline, and so that a newly published advisory does not stop every push of
   everybody at once. Do not move it into `devkit lint`.
+- devkit's own CI and release workflow install the newest patch of Go 1.26
+  (`go-version: "1.26"`, `check-latest`), not `go-version-file: go.mod`, which
+  for `go 1.26.0` installs exactly 1.26.0; CI also runs `govulncheck` on the
+  CLI itself. The service templates' GitHub workflow had the same
+  `go-version-file` and was changed with them.
 
