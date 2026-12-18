@@ -2,6 +2,8 @@ package deps
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,8 +12,73 @@ import (
 
 func TestGoVersionParsing(t *testing.T) {
 	m := goVersionRe.FindStringSubmatch("go version go1.27.1 darwin/arm64")
-	if m == nil || m[1] != "1" || m[2] != "27" {
+	if m == nil || m[1] != "1" || m[2] != "27" || m[3] != "1" {
 		t.Fatalf("parse failed: %v", m)
+	}
+	// A release candidate has no patch number; the minor is still read.
+	m = goVersionRe.FindStringSubmatch("go version go1.28rc1 linux/amd64")
+	if m == nil || m[2] != "28" || m[3] != "" {
+		t.Fatalf("release candidate: %v", m)
+	}
+}
+
+// The newest patch release of the installed minor version is what counts: a
+// newer minor is the team's decision (GoVersion in the templates), not a fix.
+func TestNewestPatch(t *testing.T) {
+	supported := []string{"1.27.5", "1.26.12"}
+	for _, c := range []struct {
+		installed, newest string
+		unsupported       bool
+	}{
+		{"1.26.8", "1.26.12", false},
+		{"1.26.12", "", false},
+		{"1.26", "1.26.12", false}, // go1.26 is 1.26.0
+		{"1.27.5", "", false},
+		{"1.27.1", "1.27.5", false},
+		{"1.25.9", "", true},  // older than everything go.dev maintains
+		{"1.28.0", "", false}, // newer than the list: nothing to say
+	} {
+		got := newestPatch(c.installed, supported)
+		if got.Newest != c.newest || got.Unsupported != c.unsupported {
+			t.Errorf("newestPatch(%s) = newest %q unsupported %v, want %q %v", c.installed, got.Newest, got.Unsupported, c.newest, c.unsupported)
+		}
+	}
+	if got := newestPatch("1.26.8", nil); got.Newest != "" || got.Unsupported {
+		t.Errorf("without a list nothing can be said: %+v", got)
+	}
+}
+
+// CheckGoPatch reads go.dev's list; unstable entries (release candidates) are
+// not something to tell a developer to move to.
+func TestCheckGoPatchAsksGoDev(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"version":"go1.99rc1","stable":false},{"version":"go1.98.7","stable":true},{"version":"go1.97.9","stable":true}]`))
+	}))
+	defer srv.Close()
+	old := goDownloadsURL
+	goDownloadsURL = srv.URL
+	defer func() { goDownloadsURL = old }()
+
+	got, err := CheckGoPatch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Installed == "" {
+		t.Skip("no released Go on PATH")
+	}
+	if len(got.Supported) != 2 || got.Supported[0] != "1.98.7" {
+		t.Fatalf("supported = %v, the release candidate must not be in it", got.Supported)
+	}
+	// Whatever Go runs this test is older than 1.97, the oldest the fake server maintains.
+	if !got.Unsupported || got.Newest != "" {
+		t.Fatalf("%+v: want unsupported, no newer patch", got)
+	}
+
+	// go.dev out of reach is an error for the caller to mention, not a finding.
+	srv.Close()
+	if got, err := CheckGoPatch(context.Background()); err == nil || got.Newest != "" || got.Unsupported {
+		t.Fatalf("unreachable: %+v, %v", got, err)
 	}
 }
 

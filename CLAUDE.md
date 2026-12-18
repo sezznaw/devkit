@@ -405,3 +405,28 @@ which most colleagues cannot read, and a check calling an ungranted point
 blocked the release at PostSync (HTTP 403 / 1007) three times. The registry is
 not signed (colleagues edit it); the project's IDL pipeline turns it into the
 seed. `internal/lint/verifyperms.go`.
+
+## Go patch level and known vulnerabilities (v0.38.0)
+
+A project found its services running with a standard library four patch
+releases old (go1.26.8, newest go1.26.12, a dozen known vulnerabilities) and
+five dependencies of devkit-common with known vulnerabilities, 2026-12-18.
+Nothing had said so: the team pins the Go *minor* (`GoVersion`), `doctor`
+printed "go ok 1.26", and no check looked at vulnerabilities. Two parts, and
+where each lives was the owner's decision:
+
+- `devkit doctor` asks go.dev (`deps.CheckGoPatch`, the same
+  `go.dev/dl/?mode=json` list `installGo` uses: the newest patch of each
+  maintained minor) and marks the Go row `OLD` when the machine is behind the
+  newest patch of its own minor, or on a minor that is no longer maintained.
+  It is not counted among the problems and `--fix` leaves it alone: changing
+  the Go of a machine (`go env -w GOTOOLCHAIN=...`, an installer, a package
+  manager) is not devkit's to do; it prints the command. Offline it says it
+  could not ask. Only `doctor` without `--fix` does this; `ngs` and `update`
+  must not wait on go.dev.
+- Known vulnerabilities are `make vuln` in the service templates
+  (`govulncheck`) and a step in their CI files, **not** a lint rule: the owner
+  chose that so that `make lint` and the pre-push hook stay fast and work
+  offline, and so that a newly published advisory does not stop every push of
+  everybody at once. Do not move it into `devkit lint`.
+

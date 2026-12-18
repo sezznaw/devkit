@@ -222,7 +222,7 @@ echo '. "$HOME/.devkit/env"' >> ~/.config/<你的 shell>/...   # 你的 shell �
 | `devkit tunnel` | 从本机连 dev 的中间件：和 takeover 同一条 ssh、只开正向转发（MySQL 13306、Valkey 16379、Nacos 18848、Kafka 19093……中间件 +10000、服务 +1000），部署用的凭据在终端打印一次、不落盘。在项目目录里跑，连的就是该项目的 dev；Ctrl+C 关闭 |
 | `devkit report` | 这次工作的事实汇总（Markdown，留几处给作者填）：改了哪些仓库和文件、提交与推送状态、IDL 新增的方法 / 结构体 / 错误码、lint 与测试结果、部署后检查有没有改。`--since 24h\|3d\|<提交号>`、`--no-run`、`--json` |
 | `devkit pull <项目>` | 把项目 GitLab 分组里你能看到的全部仓库扁平地克隆到 ./<项目>/ 并把目录设置好（devkit.yaml、go.work、kit-common/、钩子、只读锁、make tools）；再跑一次就是更新。第一次令牌不唯一或分组名和项目名不同时加 `--gitlab`、`--group` |
-| `devkit doctor` | 对照团队版本查看 git、Go、kitex、thriftgo、hz 的状态。`--fix` 安装缺失的工具，并替换版本不对的生成器 |
+| `devkit doctor` | 对照团队版本查看 git、Go、kitex、thriftgo、hz 的状态，并在本机的 Go 落后于同一版本的最新补丁时提醒（补丁版本都是安全修复）。`--fix` 安装缺失的工具，并替换版本不对的生成器 |
 | `devkit version` | 报问题时提供版本信息 |
 
 **颜色。** 在终端里 devkit 用颜色标出重点：绿色表示成功，红色表示失败，黄色表示需要你留意的内容（被跳过的文件、有新版本、需要手动处理的事项），加粗是标题，灰色是次要信息（例如 `go mod tidy` 的输出）。输出被重定向、在 CI 里或设置了 `DEVKIT_PLAIN=1` 时是纯文本；`NO_COLOR=1` 只去掉颜色；`CLICOLOR_FORCE=1` 在管道里也保留颜色，比如配合 `less -R`。

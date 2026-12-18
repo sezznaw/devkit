@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -24,7 +25,10 @@ thriftgo for RPC services, hz for API services. Their versions are the team's,
 taken from the service templates, and a tool of another version counts as a
 problem. With --fix it installs or replaces
 what is needed: Go from go.dev into ~/.devkit/go (only when no Go is present),
-the generators with go install. Installed tools are put on PATH through
+the generators with go install. It also asks go.dev whether the Go on this
+machine is behind the newest patch release of its version: those releases are
+security fixes of the standard library, and --fix does not apply them, it
+names the command. Installed tools are put on PATH through
 ~/.devkit/env, and your shell profile (~/.zshrc, or ~/.bashrc / ~/.bash_profile
 for bash) is made to source it; restart the shell afterwards. 'devkit ngs' runs
 the same check automatically, and so does 'devkit nas'.`,
@@ -33,9 +37,14 @@ the same check automatically, and so does 'devkit nas'.`,
 		want, source := teamVersions(cmd)
 		if !doctorFlags.fix {
 			problems := 0
+			patch, patchErr := deps.CheckGoPatch(cmd.Context())
 			for _, s := range deps.Check(cmd.Context(), want) {
 				state := ui.Stdout.Green("ok     ") + " " + s.Version
 				switch {
+				case s.Name == "go" && !s.Missing && patch.Newest != "":
+					state = ui.Stdout.Attention("OLD    ") + " " + s.Version + ui.Stdout.Yellow("  the newest "+goMinor(s.Version)+" is "+patch.Newest)
+				case s.Name == "go" && !s.Missing && patch.Unsupported:
+					state = ui.Stdout.Attention("OLD    ") + " " + s.Version + ui.Stdout.Yellow("  gets no security fixes any more; maintained: "+strings.Join(patch.Supported, ", "))
 				case s.Missing:
 					problems++
 					state = ui.Stdout.Failure("MISSING")
@@ -56,6 +65,17 @@ the same check automatically, and so does 'devkit nas'.`,
 			if problems > 0 {
 				fmt.Printf("\n%s; run `devkit doctor --fix`\n", ui.Stdout.Attention(fmt.Sprintf("%d problem(s)", problems)))
 			}
+			// Not one of the problems above: --fix does not touch the Go of the machine.
+			switch {
+			case patch.Newest != "":
+				fmt.Printf("\n%s\n", ui.Stdout.Attention("Go "+patch.Installed+" is behind "+patch.Newest+": patch releases fix security holes in the standard library."))
+				fmt.Println("  go env -w GOTOOLCHAIN=go" + patch.Newest + "    (or install that release); `make vuln` in a service shows what the old one is open to")
+			case patch.Unsupported:
+				fmt.Printf("\n%s\n", ui.Stdout.Attention("Go "+goMinor(patch.Installed)+" gets no security fixes any more."))
+				fmt.Println("  the Go version of a team is GoVersion in the service templates; go.dev maintains " + strings.Join(patch.Supported, ", "))
+			case patchErr != nil:
+				fmt.Println(ui.Stdout.Dim("could not ask go.dev whether a newer Go patch release exists (offline?)"))
+			}
 			return nil
 		}
 		r := ui.New(1)
@@ -75,6 +95,15 @@ the same check automatically, and so does 'devkit nas'.`,
 		}
 		return nil
 	},
+}
+
+// goMinor is "1.26" for "1.26.8".
+func goMinor(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return v
+	}
+	return parts[0] + "." + parts[1]
 }
 
 // teamVersions reads the tool versions every service uses from the newest

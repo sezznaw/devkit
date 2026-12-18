@@ -81,6 +81,9 @@ type Status struct {
 	// Wanted is set when the tool is present in another version than the team's.
 	Wanted string
 	Hint   string
+	// release is false for a Go that is not a release (go1.27rc1, a build from
+	// source): there is no patch level to compare.
+	release bool
 }
 
 // Check reports the state of every tool without installing anything. Tool
@@ -226,7 +229,10 @@ func gitStatus(ctx context.Context) Status {
 	return st
 }
 
-var goVersionRe = regexp.MustCompile(`go(\d+)\.(\d+)`)
+// goVersionRe reads "go1.26.8" out of `go version`. The patch number is absent
+// in the first release of a minor before Go 1.21 ("go1.20") and in release
+// candidates ("go1.27rc1").
+var goVersionRe = regexp.MustCompile(`go(\d+)\.(\d+)(?:\.(\d+))?`)
 
 func goStatus(ctx context.Context) Status {
 	st := Status{Name: "go"}
@@ -247,12 +253,111 @@ func goStatus(ctx context.Context) Status {
 		return st
 	}
 	st.Version = m[0][2:]
+	text := string(out)
+	st.release = !strings.Contains(text, "devel") && !strings.Contains(text, m[0]+"rc") && !strings.Contains(text, m[0]+"beta")
 	minor, _ := strconv.Atoi(m[2])
 	if m[1] == "1" && minor < MinGoMinor {
 		st.Missing = true
 		st.Hint = fmt.Sprintf("Go %s is too old (need 1.%d+)", st.Version, MinGoMinor)
 	}
 	return st
+}
+
+// goDownloadsURL answers with the supported Go releases as JSON: the newest
+// patch release of each minor version that still gets security fixes (two of
+// them). A variable so that a test can put a local server there.
+var goDownloadsURL = "https://go.dev/dl/?mode=json"
+
+// GoPatch is what CheckGoPatch found out about the Go on this machine.
+type GoPatch struct {
+	// Installed is what `go version` says, "1.26.8". Empty: there is no Go, or
+	// it is not a release (a release candidate, a build from source).
+	Installed string
+	// Newest is the newest patch release of the same minor version, "1.26.12",
+	// when Installed is older than it. Empty otherwise.
+	Newest string
+	// Unsupported: the installed minor version is older than every release
+	// go.dev still maintains, so it gets no security fixes at all.
+	Unsupported bool
+	// Supported are the releases go.dev maintains, newest first: "1.27.5", "1.26.12".
+	Supported []string
+}
+
+// CheckGoPatch asks go.dev whether the Go on this machine is behind the newest
+// patch release of its own minor version. Patch releases are security fixes of
+// the standard library, and nothing else noticed a machine that stayed behind:
+// the team pins the minor version only (GoVersion in the templates), so a
+// toolchain pinned with GOTOOLCHAIN, or simply not upgraded, kept building
+// services with a standard library that had known holes (a project ran four
+// patch releases behind for weeks, 2026-12). It needs the network; the error
+// says so and the caller decides whether that is worth a line.
+func CheckGoPatch(ctx context.Context) (GoPatch, error) {
+	st := goStatus(ctx)
+	if st.Missing || st.Version == "" || !st.release {
+		return GoPatch{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, goDownloadsURL, nil)
+	if err != nil {
+		return GoPatch{Installed: st.Version}, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return GoPatch{Installed: st.Version}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return GoPatch{Installed: st.Version}, fmt.Errorf("%s: %s", goDownloadsURL, resp.Status)
+	}
+	var rels []goRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+		return GoPatch{Installed: st.Version}, err
+	}
+	var supported []string
+	for _, r := range rels {
+		if r.Stable {
+			supported = append(supported, strings.TrimPrefix(r.Version, "go"))
+		}
+	}
+	return newestPatch(st.Version, supported), nil
+}
+
+// newestPatch compares an installed Go ("1.26.8", or "1.26" for 1.26.0) with
+// the supported releases.
+func newestPatch(installed string, supported []string) GoPatch {
+	out := GoPatch{Installed: installed, Supported: supported}
+	major, minor, patch, ok := splitGo(installed)
+	if !ok {
+		return GoPatch{}
+	}
+	older := len(supported) > 0
+	for _, v := range supported {
+		ma, mi, pa, ok := splitGo(v)
+		if !ok {
+			continue
+		}
+		if ma == major && mi == minor && pa > patch {
+			out.Newest = v
+		}
+		// Not older than every supported release: this one is the same minor or behind it.
+		if ma < major || (ma == major && mi <= minor) {
+			older = false
+		}
+	}
+	out.Unsupported = older
+	return out
+}
+
+func splitGo(v string) (major, minor, patch int, ok bool) {
+	m := goVersionRe.FindStringSubmatch("go" + v)
+	if m == nil {
+		return 0, 0, 0, false
+	}
+	major, _ = strconv.Atoi(m[1])
+	minor, _ = strconv.Atoi(m[2])
+	patch, _ = strconv.Atoi(m[3])
+	return major, minor, patch, true
 }
 
 func toolStatus(ctx context.Context, name, versionFlag string) Status {
