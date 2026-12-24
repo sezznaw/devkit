@@ -305,6 +305,12 @@ func runNew(ctx context.Context, kind serviceKind, name string) error {
 		in.Output = s.Writer()
 		return in.RunHooks(ctx, component, "post_install")
 	}); err != nil {
+		// What is there now was written by this run, is not generated yet and
+		// has no commit: left behind it would only make the next attempt answer
+		// "already exists". The IDL and the port stay, the next run reuses them.
+		if rmErr := os.RemoveAll(svcDir); rmErr == nil {
+			err = fmt.Errorf("%w\n%s was removed again: fix what the output above says, then run devkit %s %s once more (--skip-hooks keeps the directory for a look)", err, svcDir, kind.command, name)
+		}
 		return fail(err)
 	}
 

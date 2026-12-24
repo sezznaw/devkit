@@ -194,6 +194,12 @@ reason), renders the component's `idl/` tree into `<workspace>/idl/` via
 `workspace.InitRepo` falls back to a neutral committer identity when git has
 no `user.name`/`user.email` (new laptops, CI runners); without that the
 scaffold commit silently fails.
+When the hooks fail (step 6: no network for `go install`, a generator that
+errors), `runNew` removes the service directory again, which this run created
+and which has neither generated code nor a commit, and says so: left behind, it
+made the next attempt answer "already exists". The IDL files and the entry in
+`idl/ports.yaml` stay, and the next run reuses them. `--skip-hooks` is the way
+to keep the directory for a look.
 
 **Project directory.** `<project>/devkit.yaml` (`workspace.Config`) carries
 the per-project settings (module_prefix, idl_repo, component, go_private,
