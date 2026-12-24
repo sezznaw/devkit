@@ -21,6 +21,7 @@ import (
 
 	"github.com/sezznaw/devkit/internal/registry"
 	"github.com/sezznaw/devkit/internal/ui"
+	"github.com/sezznaw/devkit/internal/workspace"
 )
 
 // A signature says that the owner of the registries has seen what they grant.
@@ -106,6 +107,9 @@ func signRegistries(a *asker, stdout io.Writer, dir, keyPath string, team ed2551
 	}
 	if len(files) == 0 {
 		return fmt.Errorf("%s has no %s: nothing to sign", dir, registry.RulesFile)
+	}
+	if err := workspace.CheckProjectRules(dir); err != nil {
+		return fmt.Errorf("refusing to sign %s with invalid or unknown keys: %w", registry.RulesFile, err)
 	}
 	if registry.Verify(dir, team) == nil {
 		fmt.Fprintf(stdout, "%s: signed and unchanged, nothing to do\n", strings.Join(files, ", "))

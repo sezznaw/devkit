@@ -5,9 +5,9 @@
 // catches a service that registered itself as a reader of another service's
 // keys (that is how a NOPERM reached dev on 2026-11-03).
 //
-// 登记表签名：idl/devkit.yaml 与它指向的 Redis 键登记表由持有私钥的人（turtle）签名（devkit registry sign），
+// 登记表签名：idl/devkit.yaml 与它指向的 Redis 键登记表由持有私钥的项目所有者签名（devkit registry sign），
 // 签名放在 idl/registry.sig；devkit lint 的规则 registry-signed 用编译进二进制的公钥验签。改了这两个文件不重新签名，
-// 所有服务的 make lint 都会红——这就是目的：登记表是授权，只有一个人能开口子。
+// 所有服务的 make lint 都会红——这就是目的：登记表是授权，只有持有私钥的人能开口子。
 package registry
 
 import (
@@ -131,8 +131,8 @@ func Sign(idlDir string, priv ed25519.PrivateKey) ([]string, error) {
 	sig := ed25519.Sign(priv, []byte(manifest))
 	var b bytes.Buffer
 	b.WriteString("# 登记表签名（devkit registry sign）：devkit lint 的规则 registry-signed 用编译进 devkit 的公钥验签。\n")
-	b.WriteString("# 下面列的文件是授权（谁拥有哪些 Redis 键 / 表 / 事件），只有持有私钥的人（turtle）改完重新签名；\n")
-	b.WriteString("# 别人改了这些文件，所有服务的 make lint 都会红。要加一行：把要加的内容发给 turtle。\n")
+	b.WriteString("# 下面列的文件是授权（谁拥有哪些 Redis 键 / 表 / 事件），由持有签名私钥的项目所有者改完重新签名；\n")
+	b.WriteString("# 别人改了这些文件，所有服务的 make lint 都会红。要加一行：把要加的内容发给项目所有者确认并签名。\n")
 	b.WriteString(manifest)
 	b.WriteString("sig ed25519:" + base64.StdEncoding.EncodeToString(sig) + "\n")
 	if err := os.WriteFile(filepath.Join(idlDir, SigFile), b.Bytes(), 0o644); err != nil {

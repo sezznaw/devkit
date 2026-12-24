@@ -5,7 +5,6 @@
 package lint
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,9 +12,17 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/sezznaw/devkit/internal/manifest"
 	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/sezznaw/devkit/internal/workspace"
+)
+
+const (
+	sourceFileRule = "source-file"
+	devkitYAMLRule = "devkit-yaml"
+	lintIgnoreRule = "lint-ignore"
 )
 
 // Finding is one violation.
@@ -82,29 +89,235 @@ type Options struct {
 	// VerifyPermsFile 是部署后检查账号的权限点登记表（lint.verify_perms，相对 IDLDir，每行 `<网关> <权限点>`）：
 	// 网关 app/verify.go 调到的 @perm 接口必须登记（规则 verify-perms）。空表示不跑。
 	VerifyPermsFile string
+	// Rules carries the full project lint rules from <idl>/devkit.yaml; any
+	// individual Options field set directly overrides the corresponding field
+	// of Rules.
+	Rules workspace.LintRules
+}
+
+func (o Options) withProjectRules() Options {
+	r := o.Rules
+	if o.ReportService == "" {
+		o.ReportService = r.ReportService
+	}
+	if o.VendorService == "" {
+		o.VendorService = r.VendorService
+	}
+	if len(o.MoneyWords) == 0 {
+		o.MoneyWords = r.MoneyWords
+	}
+	if o.ErrorsDir == "" {
+		o.ErrorsDir = r.ErrorsDir
+	}
+	if len(o.ErrorRanges) == 0 {
+		o.ErrorRanges = r.ErrorRanges
+	}
+	if o.ErrorsFile == "" {
+		o.ErrorsFile = r.ErrorsFile
+	}
+	if len(o.Disable) == 0 {
+		o.Disable = r.Disable
+	}
+	if o.HandlerMethods == 0 {
+		o.HandlerMethods = r.HandlerMethods
+	}
+	if len(o.PlayerGateways) == 0 {
+		o.PlayerGateways = r.PlayerGateways
+	}
+	if o.RedisKeysFile == "" {
+		o.RedisKeysFile = r.RedisKeys
+	}
+	if len(o.EventProducers) == 0 {
+		o.EventProducers = r.EventProducers
+	}
+	if len(o.ModelOwners) == 0 {
+		o.ModelOwners = r.ModelOwners
+	}
+	if len(o.ModelOwnerExceptions) == 0 {
+		o.ModelOwnerExceptions = r.ModelOwnerExceptions
+	}
+	if o.VerifyPermsFile == "" {
+		o.VerifyPermsFile = r.VerifyPerms
+	}
+	return o
+}
+
+var (
+	knownRulesOnce sync.Once
+	knownRuleMap   map[string]bool
+)
+
+func isKnownRule(name string) bool {
+	knownRulesOnce.Do(func() {
+		knownRuleMap = make(map[string]bool, len(Rules))
+		for _, r := range Rules {
+			knownRuleMap[r.Name] = true
+		}
+	})
+	return knownRuleMap[name]
+}
+
+var ignoreTokenRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*`)
+
+// commentPart returns the comment portion of line (`//...`, `/*...`, or `#...`),
+// ignoring markers inside string literals.
+func commentPart(line string) string {
+	inQuote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inQuote != 0 {
+			if (inQuote == '"' || inQuote == '\'') && c == '\\' {
+				i++
+				continue
+			}
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '`', '\'':
+			inQuote = c
+		case '#':
+			return line[i:]
+		case '/':
+			if i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*') {
+				return line[i:]
+			}
+		}
+	}
+	return ""
+}
+
+// parseIgnoreLine extracts every rule name listed after `devkit:lint-ignore` in
+// line's comment (supporting `devkit:lint-ignore a, b` and multiple directives
+// on one line). missing is true when a directive names no rule at all.
+func parseIgnoreLine(line string) (names []string, missing bool) {
+	const tag = "devkit:lint-ignore"
+	rest := commentPart(line)
+	if rest == "" {
+		// Multi-line text (e.g. Method.Source) may span several lines.
+		if strings.Contains(line, "\n") {
+			for _, sub := range strings.Split(line, "\n") {
+				ns, miss := parseIgnoreLine(sub)
+				names = append(names, ns...)
+				missing = missing || miss
+			}
+		}
+		return names, missing
+	}
+	for {
+		idx := strings.Index(rest, tag)
+		if idx < 0 {
+			return names, missing
+		}
+		rest = rest[idx+len(tag):]
+		rest = strings.TrimLeft(rest, " \t")
+		m := ignoreTokenRE.FindString(rest)
+		if m == "" {
+			missing = true
+			continue
+		}
+		names = append(names, m)
+		rest = rest[len(m):]
+		for {
+			trimmed := strings.TrimLeft(rest, " \t")
+			if !strings.HasPrefix(trimmed, ",") {
+				break
+			}
+			rest = strings.TrimLeft(trimmed[1:], " \t")
+			next := ignoreTokenRE.FindString(rest)
+			if next == "" {
+				missing = true
+				break
+			}
+			names = append(names, next)
+			rest = rest[len(next):]
+		}
+	}
 }
 
 // Ignore marks a line a rule must skip: `//devkit:lint-ignore <rule>` (Go)
-// or `# devkit:lint-ignore <rule>` / `// devkit:lint-ignore <rule>` (Thrift).
-var ignoreRE = regexp.MustCompile(`devkit:lint-ignore\s+([\w-]+)`)
-
+// or `# devkit:lint-ignore <rule>` / `// devkit:lint-ignore <rule>` (Thrift/YAML).
+// There is no `all` wildcard; only known rules match.
 func ignored(line, rule string) bool {
-	m := ignoreRE.FindStringSubmatch(line)
-	return m != nil && (m[1] == rule || m[1] == "all")
+	if !isKnownRule(rule) {
+		return false
+	}
+	names, _ := parseIgnoreLine(line)
+	return slices.Contains(names, rule)
+}
+
+func ignoredLines(lines []string, from, to int, rule string) bool {
+	from = max(1, from)
+	to = min(len(lines), max(from, to))
+	for i := from; i <= to; i++ {
+		if ignored(lines[i-1], rule) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkIgnoreDirectives reports unknown or missing rule names after devkit:lint-ignore.
+func checkIgnoreDirectives(rel string, lines []string) []Finding {
+	var out []Finding
+	for i, line := range lines {
+		names, missing := parseIgnoreLine(line)
+		if missing {
+			out = append(out, Finding{rel, i + 1, lintIgnoreRule, "devkit:lint-ignore needs a rule name from `devkit lint --rules`"})
+		}
+		for _, name := range names {
+			if !isKnownRule(name) {
+				hint := "run `devkit lint --rules` for the valid rule names"
+				if name == "all" {
+					hint = "`all` is not supported: name the specific rule(s) to ignore (comma-separated when more than one)"
+				}
+				out = append(out, Finding{rel, i + 1, lintIgnoreRule, fmt.Sprintf("unknown rule %q in devkit:lint-ignore: %s", name, hint)})
+			}
+		}
+	}
+	return out
+}
+
+func checkDevkitYAML(projectDir, idlDir string, disable []string) []Finding {
+	var out []Finding
+	if idlDir != "" {
+		if err := workspace.CheckProjectRules(idlDir); err != nil {
+			msg := strings.Join(strings.Fields(strings.ReplaceAll(err.Error(), "\n", "; ")), " ")
+			out = append(out, Finding{"idl/devkit.yaml", firstYAMLLine(err), devkitYAMLRule, fmt.Sprintf("invalid setting in idl/devkit.yaml: %s", msg)})
+		}
+		for _, name := range disable {
+			name = strings.TrimSpace(name)
+			if name != "" && !isKnownRule(name) {
+				out = append(out, Finding{"idl/devkit.yaml", 0, devkitYAMLRule, fmt.Sprintf("lint.disable names unknown rule %q: run `devkit lint --rules` for the valid rule names", name)})
+			}
+		}
+	}
+	if projectDir != "" {
+		if err := workspace.CheckConfig(projectDir); err != nil {
+			msg := strings.Join(strings.Fields(strings.ReplaceAll(err.Error(), "\n", "; ")), " ")
+			out = append(out, Finding{"devkit.yaml", firstYAMLLine(err), devkitYAMLRule, fmt.Sprintf("invalid setting in devkit.yaml: %s", msg)})
+		}
+	}
+	return out
 }
 
 // Run applies every rule and returns the findings, sorted.
 func Run(o Options) ([]Finding, error) {
+	o = o.withProjectRules()
 	var out []Finding
 	m, err := manifest.Load(o.Root)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a service created by devkit: %w", o.Root, err)
 	}
 	service := serviceName(m)
-	goFiles, err := businessGoFiles(o.Root)
+	goFiles, walkFindings, err := businessGoFilesWithFindings(o.Root)
 	if err != nil {
 		return nil, err
 	}
+	out = append(out, walkFindings...)
+	out = append(out, checkDevkitYAML(o.ProjectDir, o.IDLDir, o.Disable)...)
 	moneyGo, moneyName := moneyPattern(o.MoneyWords)
 	gc := goCheck{isVendor: service == o.VendorService, vendorRule: o.VendorService != "", isAPI: isAPIService(m), moneyGo: moneyGo}
 	for _, f := range goFiles {
@@ -206,10 +419,21 @@ var generatedDirs = map[string]bool{"kitex_gen": true, "hertz_gen": true, "route
 // businessGoFiles are the service's own .go files: not generated, not the
 // framework's main.go, not tests (tests may fake a client).
 func businessGoFiles(root string) ([]string, error) {
+	files, _, err := businessGoFilesWithFindings(root)
+	return files, err
+}
+
+func businessGoFilesWithFindings(root string) ([]string, []Finding, error) {
 	var files []string
+	var findings []Finding
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if p == root {
+				return err
+			}
+			rel, _ := filepath.Rel(root, p)
+			findings = append(findings, Finding{filepath.ToSlash(rel), 0, sourceFileRule, fmt.Sprintf("cannot access %s: %v", filepath.ToSlash(rel), err)})
+			return nil
 		}
 		rel, _ := filepath.Rel(root, p)
 		if d.IsDir() {
@@ -227,7 +451,7 @@ func businessGoFiles(root string) ([]string, error) {
 		files = append(files, rel)
 		return nil
 	})
-	return files, err
+	return files, findings, err
 }
 
 type pattern struct {
@@ -381,71 +605,86 @@ var localMutex = regexp.MustCompile(`\bsync\.(RW)?Mutex\b`)
 var inProcessTimer = regexp.MustCompile(`\btime\.(AfterFunc|NewTimer)\(`)
 
 func checkGoFile(root, rel string, c goCheck) ([]Finding, error) {
+	slashRel := filepath.ToSlash(rel)
 	whole, err := os.ReadFile(filepath.Join(root, rel))
 	if err != nil {
-		return nil, err
+		return []Finding{{slashRel, 0, sourceFileRule, fmt.Sprintf("cannot read file: %v", err)}}, nil
 	}
 	inTx := runsTransaction.Match(whole)
-	f, err := os.Open(filepath.Join(root, rel))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
+	lines := strings.Split(string(whole), "\n")
 	var out []Finding
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
-	n := 0
-	for sc.Scan() {
-		n++
-		line := sc.Text()
+	out = append(out, checkIgnoreDirectives(slashRel, lines)...)
+
+	type lineRule struct {
+		line int
+		name string
+	}
+	emitted := map[lineRule]bool{}
+	emit := func(f Finding, endLine int) {
+		if endLine < f.Line {
+			endLine = f.Line
+		}
+		if ignoredLines(lines, f.Line, endLine, f.Rule) {
+			return
+		}
+		key := lineRule{f.Line, f.Rule}
+		if emitted[key] {
+			return
+		}
+		emitted[key] = true
+		f.File = slashRel
+		out = append(out, f)
+	}
+
+	checkGoAST(slashRel, whole, emit)
+
+	for i, line := range lines {
+		n := i + 1
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "//") || t == "" {
 			continue
 		}
-		code := line
-		if i := strings.Index(line, "//"); i >= 0 {
-			code = line[:i]
-		}
+		code := stripLineComment(line)
 		for _, p := range goPatterns {
-			if p.re.MatchString(code) && !ignored(line, p.rule) {
-				out = append(out, Finding{rel, n, p.rule, p.message})
+			if p.re.MatchString(code) {
+				emit(Finding{slashRel, n, p.rule, p.message}, n)
 			}
 		}
-		if bizLiteral.MatchString(code) && !ignored(line, "error-msg") {
-			out = append(out, Finding{rel, n, "error-msg", "the message of a business error is the comment in idl/errors/*.thrift: return errcode.Err(errcode.<Name>) (or errcode.Errf(code, detail) to append a detail), not kerrors.NewBizStatusError with a hand-written string"})
+		if bizLiteral.MatchString(code) {
+			emit(Finding{slashRel, n, "error-msg", msgErrorMsg}, n)
 		}
-		if c.isAPI && strings.HasPrefix(rel, "handler/") && (strings.Contains(code, "c.JSON(") || strings.Contains(code, "c.String(") || strings.Contains(code, "c.AbortWithStatusJSON(")) && !ignored(line, "envelope-write") {
-			out = append(out, Finding{rel, n, "envelope-write", "answer with hertzx.OK(c, &data) / hertzx.Fail(ctx, c, err) / hertzx.FailCode(c, code, msg): they add the {code, msg, data} envelope once, so every endpoint looks the same (hz's generated c.JSON(consts.StatusOK, resp) is the stub to replace)"})
+		if c.isAPI && strings.HasPrefix(slashRel, "handler/") && (strings.Contains(code, "c.JSON(") || strings.Contains(code, "c.String(") || strings.Contains(code, "c.AbortWithStatusJSON(")) {
+			emit(Finding{slashRel, n, "envelope-write", "answer with hertzx.OK(c, &data) / hertzx.Fail(ctx, c, err) / hertzx.FailCode(c, code, msg): they add the {code, msg, data} envelope once, so every endpoint looks the same (hz's generated c.JSON(consts.StatusOK, resp) is the stub to replace)"}, n)
 		}
-		if strings.Contains(code, "c.BindAndValidate(") && !ignored(line, "bind") {
-			out = append(out, Finding{rel, n, "bind", "use hertzx.Bind(c, &req) (returns false after answering {code:1001, msg:\"<field>: <rule>\"}) instead of c.BindAndValidate: every parameter error must look the same; the IDL's api.vd rules are checked by it"})
+		if strings.Contains(code, "c.BindAndValidate(") {
+			emit(Finding{slashRel, n, "bind", "use hertzx.Bind(c, &req) (returns false after answering {code:1001, msg:\"<field>: <rule>\"}) instead of c.BindAndValidate: every parameter error must look the same; the IDL's api.vd rules are checked by it"}, n)
 		}
-		if handRolledLock.MatchString(code) && !ignored(line, "lock") {
-			out = append(out, Finding{rel, n, "lock", "a lock written by hand (SetNX) has no owner token, no extension and no safe release: use redisx.WithLock(ctx, rt.Redis, name, ttl, fn) (redisx.Wait(d) to wait a little)"})
+		if handRolledLock.MatchString(code) {
+			emit(Finding{slashRel, n, "lock", msgHandLock}, n)
 		}
-		if (strings.HasPrefix(rel, "handler"+string(filepath.Separator)) || strings.HasPrefix(rel, "repo"+string(filepath.Separator))) && localMutex.MatchString(code) && !ignored(line, "mutex") {
-			out = append(out, Finding{rel, n, "mutex", "a sync.Mutex locks this replica only; the service runs several, so exclusion across them is redisx.WithLock(ctx, rt.Redis, name, ttl, fn) (a mutex that only guards in-process state: //devkit:lint-ignore mutex)"})
+		if (strings.HasPrefix(slashRel, "handler/") || strings.HasPrefix(slashRel, "repo/")) && localMutex.MatchString(code) {
+			emit(Finding{slashRel, n, "mutex", "a sync.Mutex locks this replica only; the service runs several, so exclusion across them is redisx.WithLock(ctx, rt.Redis, name, ttl, fn) (a mutex that only guards in-process state: //devkit:lint-ignore mutex)"}, n)
 		}
-		if v, bad := checkRequestIDSource(rel, code); bad && !ignored(line, "request-id-source") {
-			out = append(out, Finding{rel, n, "request-id-source", "request_id set from " + v + ": a write call made while handling a request passes that request's id, req.RequestId / kitexx.RequestID(ctx), or kitexx.SubRequestID(ctx, part) for several calls of one method; a new id (UUID, time, counter) makes a retry run the write again. A job or consumer sets its own repeatable id once with ctx = kitexx.WithRequestID(ctx, \"settle:\"+key) and passes kitexx.RequestID(ctx)"})
+		if v, bad := checkRequestIDSource(slashRel, code); bad {
+			emit(Finding{slashRel, n, "request-id-source", "request_id set from " + v + ": a write call made while handling a request passes that request's id, req.RequestId / kitexx.RequestID(ctx), or kitexx.SubRequestID(ctx, part) for several calls of one method; a new id (UUID, time, counter) makes a retry run the write again. A job or consumer sets its own repeatable id once with ctx = kitexx.WithRequestID(ctx, \"settle:\"+key) and passes kitexx.RequestID(ctx)"}, n)
 		}
-		if inProcessTimer.MatchString(code) && !ignored(line, "delay") {
-			out = append(out, Finding{rel, n, "delay", "a timer dies with the process: something to run at a time (cancel an unpaid order, close bets at kick-off) is rt.Delay.Schedule(ctx, tx, kind, key, at, payload) with rt.Delay.Handle(kind, fn) in app.Setup; repeating work is a job (--job)"})
+		if inProcessTimer.MatchString(code) {
+			emit(Finding{slashRel, n, "delay", "a timer dies with the process: something to run at a time (cancel an unpaid order, close bets at kick-off) is rt.Delay.Schedule(ctx, tx, kind, key, at, payload) with rt.Delay.Handle(kind, fn) in app.Setup; repeating work is a job (--job)"}, n)
 		}
-		if inTx && directPublish.MatchString(code) && !ignored(line, "outbox") {
-			out = append(out, Finding{rel, n, "outbox", "this file runs a database transaction: an event that belongs with the change goes through rt.Kafka.PublishTx(ctx, tx, ...) inside it (the outbox), not Publish; keep Publish only for events without a transaction behind them"})
+		if inTx && directPublish.MatchString(code) {
+			emit(Finding{slashRel, n, "outbox", "this file runs a database transaction: an event that belongs with the change goes through rt.Kafka.PublishTx(ctx, tx, ...) inside it (the outbox), not Publish; keep Publish only for events without a transaction behind them"}, n)
 		}
-		if c.moneyGo.MatchString(code) && !ignored(line, "no-float-money") {
-			out = append(out, Finding{rel, n, "no-float-money", "money is never a float: common.Money in the IDL (a decimal string plus a currency code) and moneyx.Money in Go (ask before adding a money field)"})
+		if c.moneyGo.MatchString(code) {
+			emit(Finding{slashRel, n, "no-float-money", "money is never a float: common.Money in the IDL (a decimal string plus a currency code) and moneyx.Money in Go (ask before adding a money field)"}, n)
 		}
-		if c.isAPI && strings.HasPrefix(rel, "handler"+string(filepath.Separator)) && gatewayFileIn.MatchString(code) && !ignored(line, "upload-through-gateway") {
-			out = append(out, Finding{rel, n, "upload-through-gateway", "a file never passes through the gateway (the body limit is 1 MiB): the owning RPC service presigns a PUT link (its GetUploadURL method, one per service, kind says which file), the client uploads to S3 directly and submits the key to the write endpoint (`<name>_key`); the gateway only forwards"})
+		if c.isAPI && strings.HasPrefix(slashRel, "handler/") && gatewayFileIn.MatchString(code) {
+			emit(Finding{slashRel, n, "upload-through-gateway", "a file never passes through the gateway (the body limit is 1 MiB): the owning RPC service presigns a PUT link (its GetUploadURL method, one per service, kind says which file), the client uploads to S3 directly and submits the key to the write endpoint (`<name>_key`); the gateway only forwards"}, n)
 		}
-		if c.vendorRule && !c.isVendor && vendorOnly.MatchString(code) && !ignored(line, "vendor-only") {
-			out = append(out, Finding{rel, n, "vendor-only", "third-party calls and callbacks live in the vendor service only (the one that may leave the cluster); move this to ser-vendor and expose an RPC"})
+		if c.vendorRule && !c.isVendor && vendorOnly.MatchString(code) {
+			emit(Finding{slashRel, n, "vendor-only", "third-party calls and callbacks live in the vendor service only (the one that may leave the cluster); move this to ser-vendor and expose an RPC"}, n)
 		}
 	}
-	return out, sc.Err()
+	return out, nil
 }
 
 var reportEnabled = regexp.MustCompile(`(?m)^report:\s*\n(?:[ \t]+.*\n)*?[ \t]+enabled:[ \t]*true\b`)
@@ -617,6 +856,7 @@ func checkIDL(f idlFile, api bool, moneyName *regexp.Regexp) []Finding {
 		rel = f.path
 	}
 	var out []Finding
+	out = append(out, checkIgnoreDirectives(rel, f.Lines)...)
 	isCommonFile := filepath.Base(filepath.Dir(f.path)) == "common"
 	var keyReqs []string // file `<name>_key` fields in requests: this IDL needs the upload method
 	if api {

@@ -1,10 +1,13 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -67,6 +70,20 @@ type LintRules struct {
 	Disable []string `yaml:"disable"`
 }
 
+// HasGrants reports whether LintRules declares any ownership registry,
+// service grant or rule disablement that requires registry.sig protection.
+func (r LintRules) HasGrants() bool {
+	return strings.TrimSpace(r.VendorService) != "" ||
+		strings.TrimSpace(r.ReportService) != "" ||
+		len(r.PlayerGateways) > 0 ||
+		strings.TrimSpace(r.RedisKeys) != "" ||
+		len(r.EventProducers) > 0 ||
+		len(r.ModelOwners) > 0 ||
+		len(r.ModelOwnerExceptions) > 0 ||
+		strings.TrimSpace(r.VerifyPerms) != "" ||
+		len(r.Disable) > 0
+}
+
 // LoadProjectRules reads <idlDir>/devkit.yaml; a missing file is empty rules.
 func LoadProjectRules(idlDir string) (ProjectRules, error) {
 	var r ProjectRules
@@ -81,6 +98,29 @@ func LoadProjectRules(idlDir string) (ProjectRules, error) {
 		return r, fmt.Errorf("parse %s: %w", filepath.Join(idlDir, RulesFile), err)
 	}
 	return r, nil
+}
+
+// CheckProjectRules strictly validates <idlDir>/devkit.yaml with KnownFields(true)
+// so misspelled keys under lint: or project: are caught instead of silently ignored.
+func CheckProjectRules(idlDir string) error {
+	path := filepath.Join(idlDir, RulesFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		Lint    LintRules      `yaml:"lint"`
+		Project *SharedProject `yaml:"project"`
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	return nil
 }
 
 // SharedProject is the `project:` block of the IDL repository's devkit.yaml:

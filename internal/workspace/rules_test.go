@@ -29,4 +29,27 @@ func TestLoadProjectRules(t *testing.T) {
 	if len(r.Lint.Disable) != 1 || r.Lint.Disable[0] != "tests" {
 		t.Errorf("disable: %v", r.Lint.Disable)
 	}
+	if err := CheckProjectRules(dir); err != nil {
+		t.Errorf("valid rules rejected: %v", err)
+	}
+}
+
+func TestCheckProjectRulesRejectsUnknownKeys(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckProjectRules(dir); err != nil {
+		t.Fatalf("missing file: %v", err)
+	}
+	for _, bad := range []string{
+		"lint:\n  vender_service: ser-vendor\n",
+		"lint:\n  redis_key: redis-keys.txt\n",
+		"project:\n  takeover-ssh: takeover@node\n",
+		"unknown_top: true\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, RulesFile), []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckProjectRules(dir); err == nil {
+			t.Errorf("expected unknown key error for:\n%s", bad)
+		}
+	}
 }

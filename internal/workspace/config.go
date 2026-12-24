@@ -1,8 +1,10 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,20 +121,70 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// LoadConfig reads <dir>/devkit.yaml. A missing file yields an empty config.
+// LoadConfig reads <dir>/devkit.yaml, falling back to the `project:` block of
+// <dir>/idl/devkit.yaml for settings omitted from the personal project file.
+// A missing file yields an empty config (with any shared `project:` defaults).
 func LoadConfig(dir string) (*Config, error) {
 	cfg := &Config{}
+	hasGoPrivate := false
 	data, err := os.ReadFile(filepath.Join(dir, ConfigFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
 		return nil, err
+	default:
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", filepath.Join(dir, ConfigFile), err)
+		}
+		var raw map[string]any
+		if yaml.Unmarshal(data, &raw) == nil {
+			_, hasGoPrivate = raw["go_private"]
+		}
 	}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filepath.Join(dir, ConfigFile), err)
+	if dir != "" && exists(filepath.Join(dir, IDLDir, ConfigFile)) {
+		if sp, serr := LoadSharedProject(filepath.Join(dir, IDLDir)); serr == nil && sp != nil {
+			if cfg.ModulePrefix == "" {
+				cfg.ModulePrefix = sp.ModulePrefix
+			}
+			if !hasGoPrivate && sp.GoPrivate {
+				cfg.GoPrivate = true
+			}
+			if cfg.TakeoverSSH == "" {
+				cfg.TakeoverSSH = sp.TakeoverSSH
+			}
+			if len(sp.Vars) > 0 {
+				if cfg.Vars == nil {
+					cfg.Vars = map[string]string{}
+				}
+				for k, v := range sp.Vars {
+					if _, ok := cfg.Vars[k]; !ok {
+						cfg.Vars[k] = v
+					}
+				}
+			}
+		}
 	}
 	return cfg, nil
+}
+
+// CheckConfig strictly validates <dir>/devkit.yaml with KnownFields(true) so
+// misspelled keys like `module-prefix:` are reported instead of silently ignored.
+func CheckConfig(dir string) error {
+	path := filepath.Join(dir, ConfigFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var cfg Config
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	return nil
 }
 
 // SaveConfig writes <dir>/devkit.yaml.

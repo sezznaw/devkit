@@ -1,12 +1,16 @@
 package lint
 
 import (
-	"bufio"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -74,17 +78,15 @@ type keyRegistry struct {
 // 文件不存在时回空表并报一条（配了 lint.redis_keys 就应该有这个文件）。
 func loadKeyRegistry(path, rel string) keyRegistry {
 	reg := keyRegistry{rel: rel}
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		reg.errs = append(reg.errs, Finding{rel, 0, redisKeyRule, fmt.Sprintf("读不到 Redis 键登记表 %s（idl/devkit.yaml 的 lint.redis_keys 指向它）：%v", rel, err)})
 		return reg
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Text()
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = line[:i]
+	for i, line := range strings.Split(string(data), "\n") {
+		n := i + 1
+		if j := strings.Index(line, "#"); j >= 0 {
+			line = line[:j]
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -136,9 +138,6 @@ func (r keyRegistry) match(lit string) (keyOwner, bool) {
 // 和登记表撞了前缀也不是在碰别人的键。
 var redisxCall = regexp.MustCompile(`\bredisx\.`)
 
-// importPath 认 import 行里的路径：`import "x"`、import 块里的 `"x"` 或 `alias "x"`。
-var importPath = regexp.MustCompile(`^\s*(?:import\s+)?(?:[\w.]+\s+)?"([^"]+)"\s*$`)
-
 // checkRedisKeyOwner 跑规则 redis-key-owner：service 的业务 Go 文件里，字符串字面量以别的服务登记的前缀开头、
 // 或 import 了别的服务的键构造包，都报。
 func checkRedisKeyOwner(root, service string, goFiles []string, reg keyRegistry) []Finding {
@@ -151,21 +150,35 @@ func checkRedisKeyOwner(root, service string, goFiles []string, reg keyRegistry)
 		if err != nil {
 			continue
 		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if ignored(line, redisKeyRule) {
-				continue
-			}
-			code := codeOf(line)
-			if m := importPath.FindStringSubmatch(code); m != nil {
+		slashRel := filepath.ToSlash(rel)
+		lines := strings.Split(string(data), "\n")
+		importLines := map[int]bool{}
+		fset := token.NewFileSet()
+		if f, err := parser.ParseFile(fset, slashRel, data, parser.ImportsOnly); f != nil && err == nil {
+			for _, imp := range f.Imports {
+				ln := fset.Position(imp.Pos()).Line
+				importLines[ln] = true
+				if ln <= len(lines) && ignored(lines[ln-1], redisKeyRule) {
+					continue
+				}
+				impPath, uerr := strconv.Unquote(imp.Path.Value)
+				if uerr != nil {
+					continue
+				}
 				for _, p := range reg.pkgs {
-					if (m[1] == p.suffix || strings.HasSuffix(m[1], "/"+p.suffix)) && p.owner != service && !p.allowed[service] {
-						out = append(out, Finding{filepath.ToSlash(rel), i + 1, redisKeyRule,
+					if (impPath == p.suffix || strings.HasSuffix(impPath, "/"+p.suffix)) && p.owner != service && !p.allowed[service] {
+						out = append(out, Finding{slashRel, ln, redisKeyRule,
 							fmt.Sprintf("import 了 %s：它构造的 Redis 键归 %s（%s 第 %d 行）。别的服务的键不直接读写，要这份数据调 %s 的接口或订阅它的事件；确属共用的键在登记表那一行加上本服务并同步 infra 的 Valkey ACL",
-								m[1], p.owner, reg.rel, p.line, p.owner)})
+								impPath, p.owner, reg.rel, p.line, p.owner)})
 					}
 				}
+			}
+		}
+		for i, line := range lines {
+			if importLines[i+1] || ignored(line, redisKeyRule) {
 				continue
 			}
+			code := stripLineComment(line)
 			if redisxCall.MatchString(code) {
 				continue
 			}
@@ -174,7 +187,7 @@ func checkRedisKeyOwner(root, service string, goFiles []string, reg keyRegistry)
 				if !ok || k.owner == service || k.allowed[service] {
 					continue
 				}
-				out = append(out, Finding{filepath.ToSlash(rel), i + 1, redisKeyRule,
+				out = append(out, Finding{slashRel, i + 1, redisKeyRule,
 					fmt.Sprintf("Redis 键 %q 的前缀 %s 归 %s（%s 第 %d 行），本服务的 Valkey 账号碰它会 NOPERM。要这份数据调 %s 的接口或订阅它的事件存自己的副本；确属共用的键在登记表那一行加上本服务并同步 infra 的 Valkey ACL；新业务键用本服务自己的前缀并先登记",
 						lit, k.prefix, k.owner, reg.rel, k.line, k.owner)})
 				break
@@ -186,8 +199,12 @@ func checkRedisKeyOwner(root, service string, goFiles []string, reg keyRegistry)
 
 // ---------------------------------------------------------------- redis-pubsub
 
-// pubsubCall 认 Redis 客户端上的 Pub/Sub 调用；接收者留给 isMessagingReceiver 排除 Kafka / 推送。
-var pubsubCall = regexp.MustCompile(`([\w.\[\]()]*)\.(PSubscribe|SSubscribe|Subscribe|Publish)\(`)
+var pubsubMethods = map[string]bool{
+	"PSubscribe": true,
+	"SSubscribe": true,
+	"Subscribe":  true,
+	"Publish":    true,
+}
 
 // goRedisImport 是 go-redis 的模块路径：文件没 import 它就不会在用 Redis 的 Pub/Sub。
 const goRedisImport = "github.com/redis/go-redis"
@@ -208,26 +225,52 @@ func checkRedisPubSub(root string, goFiles []string) []Finding {
 	var out []Finding
 	for _, rel := range goFiles {
 		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil || !strings.Contains(string(data), goRedisImport) {
+		if err != nil {
 			continue
 		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if ignored(line, redisPubSubRul) {
-				continue
-			}
-			code := codeOf(line)
-			for _, m := range pubsubCall.FindAllStringSubmatch(code, -1) {
-				if isMessagingReceiver(m[1]) {
-					continue
-				}
-				out = append(out, Finding{filepath.ToSlash(rel), i + 1, redisPubSubRul,
-					fmt.Sprintf("%s.%s 是 Redis 的 Pub/Sub：不持久、不能回放、没有按服务的授权，跨服务通知一律 Kafka 事件——写方在事务里 rt.Kafka.PublishTx(ctx, tx, \"events.<领域>\", id, \"<领域>.<过去式>\", data)，读方 rt.Kafka.Subscribe。确属本服务内部用途的写 //devkit:lint-ignore redis-pubsub 并说明",
-						m[1], m[2])})
-				break
-			}
+		slashRel := filepath.ToSlash(rel)
+		fset := token.NewFileSet()
+		f, _ := parser.ParseFile(fset, slashRel, data, parser.SkipObjectResolution)
+		if f == nil || !importsGoRedis(f) {
+			continue
 		}
+		lines := strings.Split(string(data), "\n")
+		reportedLine := map[int]bool{}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !pubsubMethods[sel.Sel.Name] {
+				return true
+			}
+			start, end := fset.Position(call.Pos()).Line, fset.Position(call.End()).Line
+			ln := fset.Position(sel.Sel.Pos()).Line
+			if reportedLine[ln] || ignoredLines(lines, start, end, redisPubSubRul) {
+				return true
+			}
+			recv := strings.TrimSpace(string(data[fset.Position(sel.X.Pos()).Offset:fset.Position(sel.X.End()).Offset]))
+			if isMessagingReceiver(recv) {
+				return true
+			}
+			reportedLine[ln] = true
+			out = append(out, Finding{slashRel, ln, redisPubSubRul,
+				fmt.Sprintf("%s.%s 是 Redis 的 Pub/Sub：不持久、不能回放、没有按服务的授权，跨服务通知一律 Kafka 事件——写方在事务里 rt.Kafka.PublishTx(ctx, tx, \"events.<领域>\", id, \"<领域>.<过去式>\", data)，读方 rt.Kafka.Subscribe。确属本服务内部用途的写 //devkit:lint-ignore redis-pubsub 并说明",
+					recv, sel.Sel.Name)})
+			return true
+		})
 	}
 	return out
+}
+
+func importsGoRedis(f *ast.File) bool {
+	for _, imp := range f.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err == nil && strings.HasPrefix(p, goRedisImport) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- event-owner
@@ -365,8 +408,11 @@ func checkEventOwner(root, service, vendorService string, goFiles []string, prod
 
 // ---------------------------------------------------------------- model-owner
 
-// modelRef 认 lib 表模型的引用：model.X / mysql.X（服务里这两种 import 别名都有）。
-var modelRef = regexp.MustCompile(`\b(?:model|mysql)\.([A-Z]\w*)\b`)
+func isLibModelImport(impPath string) bool {
+	return strings.HasSuffix(impPath, "/model/mysql") ||
+		strings.HasSuffix(impPath, "/lib/model") ||
+		strings.Contains(impPath, "/lib/model/")
+}
 
 // checkModelOwner 跑规则 model-owner：owners 是 idl/devkit.yaml 的 lint.model_owners（服务 → 它拥有的模型），
 // exceptions 是 lint.model_owner_exceptions（服务 → 阶段 1 前暂时允许引用的别家模型）。引用别人的模型报一次
@@ -388,47 +434,134 @@ func checkModelOwner(root, service string, goFiles []string, owners, exceptions 
 		if err != nil {
 			continue
 		}
-		seen := map[string]bool{}
-		migrateDepth := -1 // >=0 表示在 AutoMigrate(...) 的参数里，值是未闭合的括号数
-		for i, line := range strings.Split(string(data), "\n") {
-			code := codeOf(line)
-			inMigrate := migrateDepth >= 0
-			if j := strings.Index(code, "AutoMigrate("); j >= 0 {
-				inMigrate = true
-				migrateDepth = 0
-				code2 := code[j+len("AutoMigrate("):]
-				migrateDepth += strings.Count(code2, "(") - strings.Count(code2, ")")
-				if migrateDepth < 0 {
-					migrateDepth = -1
-				}
-			} else if migrateDepth >= 0 {
-				migrateDepth += strings.Count(code, "(") - strings.Count(code, ")")
-				if migrateDepth < 0 {
-					migrateDepth = -1
-				}
-			}
-			if ignored(line, modelOwnerRule) {
+		slashRel := filepath.ToSlash(rel)
+		fset := token.NewFileSet()
+		f, _ := parser.ParseFile(fset, slashRel, data, parser.SkipObjectResolution)
+		if f == nil {
+			continue
+		}
+		aliases := map[string]bool{}
+		dotImport := false
+		nonModelAliases := map[string]bool{}
+		for _, imp := range f.Imports {
+			impPath, uerr := strconv.Unquote(imp.Path.Value)
+			if uerr != nil {
 				continue
 			}
-			for _, m := range modelRef.FindAllStringSubmatch(code, -1) {
-				name := m[1]
-				owner, known := ownerOf[name]
-				if !known || owner == service {
-					continue
+			name := path.Base(impPath)
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			if isLibModelImport(impPath) {
+				switch name {
+				case "_":
+				case ".":
+					dotImport = true
+				default:
+					aliases[name] = true
 				}
-				if inMigrate {
-					out = append(out, Finding{filepath.ToSlash(rel), i + 1, modelOwnerRule,
-						fmt.Sprintf("rt.AutoMigrate 了 %s：这张表归 %s（idl/devkit.yaml lint.model_owners），只有它迁移。本服务要自己的表就在 lib 里建新结构体并登记到自己名下", name, owner)})
-					continue
-				}
-				if exempt[name] || seen[name] {
-					continue
-				}
-				seen[name] = true
-				out = append(out, Finding{filepath.ToSlash(rel), i + 1, modelOwnerRule,
-					fmt.Sprintf("用了 %s 的表模型 %s：每个服务只碰自己的表（分库后别的库连不上）。要这份数据调 %s 的接口，量大或要按它筛选就订阅它的事件、在自己库里存只读副本；阶段 1 前确需过渡的，在 idl/devkit.yaml 的 lint.model_owner_exceptions 里给本服务加上并写明收回时间", owner, name, owner)})
+			} else if name != "_" && name != "." {
+				nonModelAliases[name] = true
 			}
 		}
+		// Unparsed test snippets without imports still use the conventional
+		// model/mysql names unless imported as something else.
+		for _, conv := range []string{"model", "mysql"} {
+			if !nonModelAliases[conv] && len(f.Imports) == 0 {
+				aliases[conv] = true
+			}
+		}
+		if len(aliases) == 0 && !dotImport {
+			continue
+		}
+
+		lines := strings.Split(string(data), "\n")
+		seen := map[string]bool{}
+		report := func(name string, pos token.Pos, inMigrate bool) {
+			owner, known := ownerOf[name]
+			if !known || owner == service {
+				return
+			}
+			ln := fset.Position(pos).Line
+			if ln <= len(lines) && ignored(lines[ln-1], modelOwnerRule) {
+				return
+			}
+			if inMigrate {
+				out = append(out, Finding{slashRel, ln, modelOwnerRule,
+					fmt.Sprintf("rt.AutoMigrate 了 %s：这张表归 %s（idl/devkit.yaml lint.model_owners），只有它迁移。本服务要自己的表就在 lib 里建新结构体并登记到自己名下", name, owner)})
+				return
+			}
+			if exempt[name] || seen[name] {
+				return
+			}
+			seen[name] = true
+			out = append(out, Finding{slashRel, ln, modelOwnerRule,
+				fmt.Sprintf("用了 %s 的表模型 %s：每个服务只碰自己的表（分库后别的库连不上）。要这份数据调 %s 的接口，量大或要按它筛选就订阅它的事件、在自己库里存只读副本；阶段 1 前确需过渡的，在 idl/devkit.yaml 的 lint.model_owner_exceptions 里给本服务加上并写明收回时间", owner, name, owner)})
+		}
+
+		var walk func(n ast.Node, inMigrate bool)
+		walk = func(n ast.Node, inMigrate bool) {
+			if n == nil {
+				return
+			}
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				isMig := inMigrate || isAutoMigrateCall(node.Fun)
+				walk(node.Fun, inMigrate)
+				for _, arg := range node.Args {
+					walk(arg, isMig)
+				}
+				return
+			case *ast.SelectorExpr:
+				if id, ok := node.X.(*ast.Ident); ok && aliases[id.Name] {
+					report(node.Sel.Name, node.Pos(), inMigrate)
+					return
+				}
+				walk(node.X, inMigrate)
+				return
+			case *ast.KeyValueExpr:
+				// Field names in struct literals (`Model{Agent: x}`) are not model references.
+				walk(node.Value, inMigrate)
+				return
+			case *ast.Field:
+				walk(node.Type, inMigrate)
+				return
+			case *ast.TypeSpec:
+				walk(node.Type, inMigrate)
+				return
+			case *ast.FuncDecl:
+				if node.Type != nil {
+					walk(node.Type, inMigrate)
+				}
+				if node.Body != nil {
+					walk(node.Body, inMigrate)
+				}
+				return
+			case *ast.Ident:
+				if dotImport {
+					report(node.Name, node.Pos(), inMigrate)
+				}
+				return
+			}
+			ast.Inspect(n, func(child ast.Node) bool {
+				if child == n {
+					return true
+				}
+				walk(child, inMigrate)
+				return false
+			})
+		}
+		walk(f, false)
 	}
 	return out
+}
+
+func isAutoMigrateCall(fun ast.Expr) bool {
+	switch v := fun.(type) {
+	case *ast.Ident:
+		return v.Name == "AutoMigrate"
+	case *ast.SelectorExpr:
+		return v.Sel.Name == "AutoMigrate"
+	}
+	return false
 }

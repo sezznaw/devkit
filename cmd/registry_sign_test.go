@@ -213,3 +213,12 @@ func TestSignRefusesAChangeBehindTheQuestion(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSignRefusesUnknownKeysInRulesFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newSigner(t)
+	s.write("devkit.yaml", "lint:\n  vender_service: ser-vendor\n")
+	if err := s.sign(s.asker("sign\n")); err == nil || !strings.Contains(err.Error(), "vender_service") || s.signed() {
+		t.Fatalf("expected unknown key rejection, got %v", err)
+	}
+}

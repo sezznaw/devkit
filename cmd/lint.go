@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -62,54 +63,81 @@ Exit status 1 when there are findings, so CI stops.`,
 	},
 }
 
+// isProjectScopedFile reports whether a Finding.File is already anchored at the
+// project directory ("idl/...", "lib/...", "kit-common/...", "devkit.yaml")
+// rather than relative to a single service root.
+func isProjectScopedFile(file string) bool {
+	f := filepath.ToSlash(file)
+	return f == workspace.ConfigFile ||
+		strings.HasPrefix(f, "idl/") ||
+		strings.HasPrefix(f, "lib/") ||
+		strings.HasPrefix(f, "kit-common/")
+}
+
 // runLint checks the service the command runs in, or every service of the
 // project, prints the findings and returns how many there are.
 func runLint() (int, error) {
-	roots, _, err := updateScope()
+	roots, single, err := updateScope()
 	if err != nil {
 		return 0, err
 	}
 	projectDir := workspace.Find(roots[0])
 	idlDir := lintFlags.idl
-	if idlDir == "" && projectDir != "" {
-		idlDir = filepath.Join(projectDir, workspace.IDLDir)
-	}
-	if idlDir != "" {
-		if st, err := os.Stat(idlDir); err != nil || !st.IsDir() {
-			fmt.Fprintf(os.Stderr, "lint: IDL directory %s not found; the IDL rules are skipped (pass --idl)\n", idlDir)
-			idlDir = ""
+	if idlDir == "" {
+		if projectDir != "" {
+			idlDir = filepath.Join(projectDir, workspace.IDLDir)
+		} else {
+			idlDir = filepath.Join(filepath.Dir(roots[0]), workspace.IDLDir)
 		}
+	}
+	if st, err := os.Stat(idlDir); err != nil || !st.IsDir() {
+		return 0, fmt.Errorf("IDL directory %s not found: clone the IDL repository there or pass --idl <dir> (refusing to skip IDL and project rules)", idlDir)
 	}
 	// Project rules live in the IDL repository (idl/devkit.yaml), so the
 	// laptop and CI read the same file.
-	var rules workspace.ProjectRules
-	if idlDir != "" {
-		if rules, err = workspace.LoadProjectRules(idlDir); err != nil {
-			return 0, err
-		}
+	rules, err := workspace.LoadProjectRules(idlDir)
+	if err != nil {
+		return 0, err
 	}
+
+	type findingKey struct {
+		file, rule, msg string
+		line            int
+	}
+	seen := map[findingKey]bool{}
 	total := 0
 	for i, root := range roots {
 		pd := ""
 		if i == 0 {
-			pd = projectDir // the kit-common/ checkout is checked once per run
+			pd = projectDir // project-level checks run once
 		}
 		lib := "" // with model_owners each service answers for its own tables, without it the first one for all
 		if projectDir != "" && (i == 0 || len(rules.Lint.ModelOwners) > 0) {
 			lib = filepath.Join(projectDir, "lib")
 		}
-		findings, err := lint.Run(lint.Options{Root: root, IDLDir: idlDir, ProjectDir: pd, LibDir: lib,
-			VendorService: rules.Lint.VendorService, ReportService: rules.Lint.ReportService, MoneyWords: rules.Lint.MoneyWords, ErrorsFile: rules.Lint.ErrorsFile, ErrorsDir: rules.Lint.ErrorsDir, ErrorRanges: rules.Lint.ErrorRanges, HandlerMethods: rules.Lint.HandlerMethods, PlayerGateways: rules.Lint.PlayerGateways, RedisKeysFile: rules.Lint.RedisKeys, EventProducers: rules.Lint.EventProducers, ModelOwners: rules.Lint.ModelOwners, ModelOwnerExceptions: rules.Lint.ModelOwnerExceptions, VerifyPermsFile: rules.Lint.VerifyPerms, Disable: rules.Lint.Disable})
+		findings, err := lint.Run(lint.Options{
+			Root:       root,
+			IDLDir:     idlDir,
+			ProjectDir: pd,
+			LibDir:     lib,
+			Rules:      rules.Lint,
+		})
 		if err != nil {
 			return total, err
 		}
 		for _, f := range findings {
-			if len(roots) > 1 {
-				f.File = filepath.Join(filepath.Base(root), f.File)
+			f.File = filepath.ToSlash(f.File)
+			if !single && !isProjectScopedFile(f.File) {
+				f.File = filepath.ToSlash(filepath.Join(filepath.Base(root), f.File))
 			}
+			key := findingKey{file: f.File, line: f.Line, rule: f.Rule, msg: f.Message}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			fmt.Fprintln(os.Stdout, f.String())
+			total++
 		}
-		total += len(findings)
 	}
 	return total, nil
 }

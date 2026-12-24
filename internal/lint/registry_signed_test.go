@@ -16,7 +16,7 @@ func TestRegistrySigned(t *testing.T) {
 	uidWrite(t, filepath.Join(idl, "devkit.yaml"), "lint:\n  redis_keys: redis-keys.txt\n")
 	uidWrite(t, filepath.Join(idl, "redis-keys.txt"), "site:capi: ser-admin\n")
 	fs := checkRegistrySigned(idl)
-	if len(fs) != 1 || fs[0].Rule != registrySignedRule || fs[0].File != "idl/registry.sig" || !strings.Contains(fs[0].Message, "没有签名") || !strings.Contains(fs[0].Message, "turtle") {
+	if len(fs) != 1 || fs[0].Rule != registrySignedRule || fs[0].File != "idl/registry.sig" || !strings.Contains(fs[0].Message, "没有签名") || strings.Contains(fs[0].Message, "turtle") {
 		t.Fatalf("unsigned registries: %+v", fs)
 	}
 	// A signature made with some other key is refused by the compiled-in public key.

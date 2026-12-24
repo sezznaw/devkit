@@ -40,6 +40,7 @@ func checkConfYAML(root string) []Finding {
 			out = append(out, Finding{rel, 0, confYAMLRule, fmt.Sprintf("cannot read the file: %v", err)})
 			continue
 		}
+		out = append(out, checkIgnoreDirectives(rel, strings.Split(string(b), "\n"))...)
 		var v any
 		if err := yaml.Unmarshal([]byte(os.Expand(string(b), expandConf)), &v); err != nil {
 			msg := strings.Join(strings.Fields(strings.ReplaceAll(err.Error(), "\n", "; ")), " ")

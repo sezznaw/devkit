@@ -1,7 +1,6 @@
 package lint
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,9 +10,10 @@ import (
 )
 
 // checkCommonVersion: the common library's version in go.mod is the team's
-// (the template decides it; devkit update moves it). A `go get -u` or a
-// hand edit that moves it makes this service build against a library the
-// others do not have.
+// (the template decides it; devkit update moves it), and is not redirected by
+// a replace directive in go.mod. A `go get -u`, a hand edit or a replace that
+// points it at another module/version makes this service build against a
+// library the others do not have.
 func checkCommonVersion(root string, m *manifest.Manifest) []Finding {
 	module, want := "", ""
 	for _, c := range m.Components {
@@ -27,28 +27,72 @@ func checkCommonVersion(root string, m *manifest.Manifest) []Finding {
 	if module == "" || want == "" {
 		return nil
 	}
-	have, line := goModRequire(filepath.Join(root, "go.mod"), module)
-	if have == "" || have == want {
-		return nil
+	var out []Finding
+	goModPath := filepath.Join(root, "go.mod")
+	have, line := goModRequire(goModPath, module)
+	if have != "" && have != want {
+		out = append(out, Finding{"go.mod", line, "common-version", "the common library " + module + " is " + have + " here but the team's version is " + want + ": do not go get or edit it by hand, run devkit update (the template moves every service together)"})
 	}
-	return []Finding{{"go.mod", line, "common-version", "the common library " + module + " is " + have + " here but the team's version is " + want + ": do not go get or edit it by hand, run devkit update (the template moves every service together)"}}
+	if target, rline := goModReplace(goModPath, module); target != "" {
+		out = append(out, Finding{"go.mod", rline, "common-version", "go.mod replaces " + module + " with " + target + ": remove the replace directive so CI and every machine build against the team's " + want + " (go.work already points local builds at kit-common/)"})
+	}
+	return out
 }
 
 // goModRequire returns the version go.mod requires for module and the line
 // it is on; "" when the module is not required.
 func goModRequire(path, module string) (string, int) {
-	fh, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", 0
 	}
-	defer fh.Close()
-	sc := bufio.NewScanner(fh)
-	n := 0
-	for sc.Scan() {
-		n++
-		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(sc.Text()), "require "))
+	for i, raw := range strings.Split(string(data), "\n") {
+		line := stripLineComment(raw)
+		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
 		if len(fields) >= 2 && fields[0] == module {
-			return fields[1], n
+			return fields[1], i + 1
+		}
+	}
+	return "", 0
+}
+
+// goModReplace returns the replacement target and 1-based line number if go.mod
+// has a `replace` directive for module; "" when it is not replaced.
+func goModReplace(path, module string) (string, int) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0
+	}
+	inReplaceBlock := false
+	for i, raw := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(stripLineComment(raw))
+		if t == "" {
+			continue
+		}
+		if inReplaceBlock && strings.HasPrefix(t, ")") {
+			inReplaceBlock = false
+			continue
+		}
+		if strings.HasPrefix(t, "replace") {
+			rest := strings.TrimSpace(strings.TrimPrefix(t, "replace"))
+			if strings.HasPrefix(rest, "(") {
+				inReplaceBlock = true
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, "("))
+				if rest == "" {
+					continue
+				}
+			}
+			t = rest
+		} else if !inReplaceBlock {
+			continue
+		}
+		lhs, rhs, ok := strings.Cut(t, "=>")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(lhs)
+		if len(fields) >= 1 && fields[0] == module {
+			return strings.Join(strings.Fields(rhs), " "), i + 1
 		}
 	}
 	return "", 0
@@ -65,7 +109,7 @@ func checkCommonCheckout(projectDir string) []Finding {
 	if st, err := os.Stat(filepath.Join(dir, ".git")); err != nil || !st.IsDir() {
 		return nil
 	}
-	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	out, err := exec.Command("git", "-C", dir, "status", "--porcelain", "-uno").Output()
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return nil
 	}

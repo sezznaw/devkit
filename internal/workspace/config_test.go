@@ -34,6 +34,42 @@ func TestFindAndLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFallsBackToSharedProjectAndCheckConfig(t *testing.T) {
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, IDLDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared := "project:\n  module_prefix: acme.com/shop\n  go_private: true\n  takeover_ssh: takeover@10.0.0.5\n  vars:\n    LocalMySQLDB: shop\n    NacosAddr: 127.0.0.1:8848\n"
+	if err := os.WriteFile(filepath.Join(proj, IDLDir, RulesFile), []byte(shared), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Personal devkit.yaml written before takeover_ssh existed in idl/devkit.yaml:
+	personal := "idl_repo: https://gitlab.example.com/shop/idl.git\nvars:\n  NacosAddr: 127.0.0.1:18848\n"
+	if err := os.WriteFile(filepath.Join(proj, ConfigFile), []byte(personal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckConfig(proj); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	cfg, err := LoadConfig(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ModulePrefix != "acme.com/shop" || !cfg.GoPrivate || cfg.TakeoverSSH != "takeover@10.0.0.5" {
+		t.Errorf("shared project fallback did not apply: %+v", cfg)
+	}
+	if cfg.Vars["LocalMySQLDB"] != "shop" || cfg.Vars["NacosAddr"] != "127.0.0.1:18848" {
+		t.Errorf("vars merge wrong: %+v", cfg.Vars)
+	}
+
+	if err := os.WriteFile(filepath.Join(proj, ConfigFile), []byte("module-prefix: typo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckConfig(proj); err == nil {
+		t.Error("expected CheckConfig to reject misspelled module-prefix")
+	}
+}
+
 // The IDL repository keeps the project's rules in a devkit.yaml of its own; the
 // project directory is the one around it.
 func TestFindSkipsTheIDLRepository(t *testing.T) {

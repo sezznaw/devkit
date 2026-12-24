@@ -67,3 +67,53 @@ func TestNoServiceAndNoPointersInTheIDLRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestLintRefusesMissingIDLDirectory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	lintFlags.idl = ""
+	project := t.TempDir()
+	mustWrite(t, filepath.Join(project, "devkit.yaml"), "module_prefix: acme\n")
+	mustWrite(t, filepath.Join(project, "ser-x", ".devkit", "manifest.json"), `{"schema":1,"components":{"kitex-service":{"version":"1.0.0","vars":{"Service":"ser-x"},"files":{}}}}`)
+	mustWrite(t, filepath.Join(project, "ser-x", "handler", "handler.go"), "package handler\n")
+	if _, _, err := lintIn(t, project); err == nil || !strings.Contains(err.Error(), "IDL directory") {
+		t.Fatalf("expected error when idl/ is missing, got %v", err)
+	}
+}
+
+func TestLintProjectModeFormatsPathsAndDeduplicatesSharedFindings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	lintFlags.idl = ""
+	proj := t.TempDir()
+	mustWrite(t, filepath.Join(proj, "devkit.yaml"), "module_prefix: acme\n")
+	mustWrite(t, filepath.Join(proj, "idl", "devkit.yaml"), "lint:\n  vendor_service: ser-vendor\n  errors_dir: errors\n")
+	mustWrite(t, filepath.Join(proj, "idl", "errors", "m.thrift"), "const i32 NoComment = 2001\n")
+	for _, svc := range []string{"ser-a", "ser-b"} {
+		mustWrite(t, filepath.Join(proj, svc, ".devkit", "manifest.json"), `{"schema":1,"components":{"kitex-service":{"version":"1.0.0","vars":{"Service":"`+svc+`"},"files":{}}}}`)
+		mustWrite(t, filepath.Join(proj, svc, "handler", "h.go"), "package handler\nfunc f() { fmt.Println(1) }\n")
+		mustWrite(t, filepath.Join(proj, svc, "handler", "h_test.go"), "package handler\n")
+		mustWrite(t, filepath.Join(proj, "idl", svc, svc+".thrift"), "namespace go x\nstruct Req { 1: i64 id }\nstruct Resp {}\nservice S {\n    // 改名\n    Resp Rename(1: Req req)\n}\n")
+	}
+	out, total, err := lintIn(t, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total == 0 {
+		t.Fatal("expected findings")
+	}
+	// Service-local findings are prefixed with the service name; IDL/project findings are not prefixed and appear once.
+	for _, want := range []string{
+		"ser-a/handler/h.go:2: [use-zlog]",
+		"ser-b/handler/h.go:2: [use-zlog]",
+		"idl/ser-a/ser-a.thrift:6: [request-id]",
+		"idl/ser-b/ser-b.thrift:6: [request-id]",
+		"idl/errors/m.thrift:1: [error-comment]",
+		"idl/registry.sig: [registry-signed]",
+	} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("want %q once in output, count=%d:\n%s", want, strings.Count(out, want), out)
+		}
+	}
+	if strings.Contains(out, "ser-a/idl/") || strings.Contains(out, "ser-b/idl/") || strings.Contains(out, "ser-a/errors/") {
+		t.Errorf("project-level path wrongly prefixed with service directory:\n%s", out)
+	}
+}
