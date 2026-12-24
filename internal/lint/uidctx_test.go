@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 // 测试用的 handler：每个方法注释里写了预期。
@@ -137,8 +139,9 @@ func uidRun(t *testing.T, root, idl string, gateways []string) map[string]Findin
 	if err != nil {
 		t.Fatal(err)
 	}
+	f, _ := thrift.Read(idl)
 	got := map[string]Finding{}
-	for _, f := range checkUIDFromCtx(root, goFiles, idl, gateways) {
+	for _, f := range checkUIDFromCtx(root, goFiles, f, gateways) {
 		if f.Rule != "rpc-uid-from-ctx" || f.File != "handler/x.go" {
 			t.Fatalf("unexpected finding: %+v", f)
 		}

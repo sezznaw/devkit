@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 // Finding is one violation.
@@ -134,16 +136,10 @@ func Run(o Options) ([]Finding, error) {
 		out = append(out, checkReportOnly(o.Root, o.ReportService)...)
 	}
 	if o.IDLDir != "" {
-		// The service's IDL directory: one file for an RPC service, one file
-		// per domain for a gateway (plus a docs-only file).
-		files, _ := filepath.Glob(filepath.Join(o.IDLDir, service, "*.thrift"))
-		sort.Strings(files)
-		for _, idl := range files {
-			fs, err := checkIDL(idl, isAPIService(m), moneyName)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, fs...)
+		idl, fs := serviceIDL(o.IDLDir, service, isAPIService(m))
+		out = append(out, fs...)
+		for _, f := range idl {
+			out = append(out, checkIDL(f, isAPIService(m), moneyName)...)
 		}
 		if o.ErrorsDir != "" {
 			out = append(out, checkErrorDir(o.Root, goFiles, filepath.Join(o.IDLDir, o.ErrorsDir), o.ErrorRanges)...)
@@ -151,14 +147,14 @@ func Run(o Options) ([]Finding, error) {
 			out = append(out, checkErrorCodes(o.Root, goFiles, filepath.Join(o.IDLDir, o.ErrorsFile))...)
 		}
 		if !isAPIService(m) {
-			idl := filepath.Join(o.IDLDir, service, service+".thrift")
-			out = append(out, checkCallers(o.Root, idl)...)
-			out = append(out, checkUIDFromCtx(o.Root, goFiles, idl, o.PlayerGateways)...)
-			out = append(out, checkAnonymousCoverage(o.Root, idl)...)
+			main := mainIDL(idl, service)
+			out = append(out, checkCallers(o.Root, main)...)
+			out = append(out, checkUIDFromCtx(o.Root, goFiles, main, o.PlayerGateways)...)
+			out = append(out, checkAnonymousCoverage(o.Root, main)...)
 		} else {
-			out = append(out, checkPublicAnonymous(o.Root, o.IDLDir, service, goFiles)...)
+			out = append(out, checkPublicAnonymous(o.Root, o.IDLDir, idl, goFiles)...)
 			if o.VerifyPermsFile != "" {
-				out = append(out, checkVerifyPerms(o.Root, o.IDLDir, service, o.VerifyPermsFile)...)
+				out = append(out, checkVerifyPerms(o.Root, o.IDLDir, service, o.VerifyPermsFile, idl)...)
 			}
 		}
 		out = append(out, checkIDLLock(o.Root, o.IDLDir, service)...)
@@ -520,89 +516,143 @@ func checkFrameworkFiles(root string, m *manifest.Manifest) []Finding {
 	return out
 }
 
-var (
-	structRE = regexp.MustCompile(`^\s*struct\s+(\w+)\s*\{`)
-	fieldRE  = regexp.MustCompile(`^\s*\d+\s*:\s*(?:optional\s+|required\s+)?([\w.<>, ]+?)\s+(\w+)`)
-	// fieldFullRE also captures the field id and the optional/required keyword.
-	fieldFullRE = regexp.MustCompile(`^\s*(\d+)\s*:\s*(optional\s+|required\s+)?([\w.<>, ]+?)\s+(\w+)`)
-	// methodRE: a service method line. The return type may be qualified (common.Empty) or a container
-	// (list<Item>, map<string, i64>); the argument type may be qualified. Groups: return, name, argument
-	// type, annotations.
-	methodRE = regexp.MustCompile(`^\s*([\w.]+(?:<[\w.<>, ]+>)?)\s+(\w+)\s*\(\s*\d+\s*:\s*([\w.]+)\s+\w+\s*\)\s*(\(.*\))?`)
-	// A method whose name carries a read verb (anywhere, as a camel-case
-	// word: MemberGetProfile, EgressCheck, ListOrders) changes nothing and
-	// needs no request_id. Token issuance counts as a read.
-	readName = regexp.MustCompile(`(^|[a-z0-9])(Get|List|Query|Find|Search|Count|Check|Ping|Describe|Fetch|Has|Is|Exists|Verify|Preview|Calc|Validate|Health|Stat|Stats|Version|Info|Status|History|Config|Token|Export|Download)([A-Z]|$)`)
-)
+// strictReadVerbs are unambiguous query verbs: when one appears before any
+// write verb (`GetUploadURL`, `ListRefunds`, `QueryPayStatus`), the method is a
+// read even if its object noun mentions a write action.
+var strictReadVerbs = map[string]bool{
+	"Get": true, "List": true, "Query": true, "Find": true, "Search": true,
+	"Count": true, "Describe": true, "Fetch": true, "Has": true, "Is": true,
+	"Exists": true, "Can": true, "Preview": true, "Calc": true, "Calculate": true,
+	"Validate": true, "Download": true,
+}
+
+// readWords also exempt a method when no write verb appears (`EgressCheck`,
+// `Health`, `Version`, `RefreshToken`). Nouns like `Status`, `Config`, `Token`,
+// `History`, `Export` or `Verify` do NOT exempt a method that carries a write
+// verb (`SetStatus`, `UpdateSiteConfig`, `SendVerifyCode`, `RevokeToken`).
+var readWords = map[string]bool{
+	"Check": true, "Ping": true, "Verify": true, "Health": true,
+	"Stat": true, "Stats": true, "Version": true, "Info": true,
+	"Status": true, "History": true, "Config": true, "Token": true,
+	"Export": true,
+}
+
+// writeVerbs are verbs that mutate state and therefore require request_id
+// unless preceded by a strictReadVerb.
+var writeVerbs = map[string]bool{
+	"Set": true, "Update": true, "Create": true, "Add": true, "Delete": true,
+	"Remove": true, "Save": true, "Write": true, "Send": true, "Bind": true,
+	"Unbind": true, "Reset": true, "Change": true, "Grant": true, "Revoke": true,
+	"Cancel": true, "Submit": true, "Approve": true, "Reject": true, "Enable": true,
+	"Disable": true, "Lock": true, "Unlock": true, "Pay": true, "Refund": true,
+	"Transfer": true, "Settle": true, "Publish": true, "Upload": true, "Import": true,
+	"Edit": true, "Modify": true, "Patch": true, "Put": true, "Post": true,
+	"Insert": true, "Upsert": true, "Append": true, "Clear": true, "Clean": true,
+	"Purge": true, "Drop": true, "Close": true, "Open": true, "Start": true,
+	"Stop": true, "Pause": true, "Resume": true, "Trigger": true, "Run": true,
+	"Exec": true, "Execute": true, "Apply": true, "Assign": true, "Unassign": true,
+	"Freeze": true, "Unfreeze": true, "Ban": true, "Unban": true, "Block": true,
+	"Unblock": true, "Mute": true, "Unmute": true, "Mark": true, "Ack": true,
+	"Confirm": true, "Complete": true, "Finish": true, "Abort": true, "Retry": true,
+	"Replay": true, "Sync": true, "Push": true, "Pull": true, "Withdraw": true,
+	"Deposit": true, "Debit": true, "Credit": true, "Charge": true, "Consume": true,
+	"Deduct": true, "Adjust": true, "Exchange": true, "Convert": true, "Redeem": true,
+	"Claim": true, "Register": true, "Unregister": true, "Logout": true, "Kick": true,
+	"Archive": true, "Restore": true, "Recover": true, "Rotate": true, "Switch": true,
+	"Toggle": true, "Move": true, "Copy": true, "Clone": true, "Merge": true,
+	"Split": true, "Rename": true,
+}
+
+func isReadMethod(method string) bool {
+	words := camelWords(method)
+	hasRead := false
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		// CheckIn / CheckOut are writes ("签到"), not health checks.
+		if w == "Check" && i+1 < len(words) && (words[i+1] == "In" || words[i+1] == "Out") {
+			return false
+		}
+		if strictReadVerbs[w] {
+			return true
+		}
+		if writeVerbs[w] {
+			return false
+		}
+		if readWords[w] {
+			hasRead = true
+		}
+	}
+	return hasRead
+}
+
+func camelWords(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, "_") {
+		if part == "" {
+			continue
+		}
+		runes := []rune(part)
+		start := 0
+		for i := 1; i < len(runes); i++ {
+			prev, cur := runes[i-1], runes[i]
+			prevUp := prev >= 'A' && prev <= 'Z'
+			curUp := cur >= 'A' && cur <= 'Z'
+			prevLowOrDig := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			nextLow := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+			if (curUp && prevLowOrDig) || (curUp && prevUp && nextLow) {
+				out = append(out, string(runes[start:i]))
+				start = i
+			}
+		}
+		out = append(out, string(runes[start:]))
+	}
+	return out
+}
 
 // checkIDL reads the service's Thrift: money fields as double, write methods
 // without request_id, methods without a comment.
-func checkIDL(path string, api bool, moneyName *regexp.Regexp) ([]Finding, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+func checkIDL(f idlFile, api bool, moneyName *regexp.Regexp) []Finding {
+	rel := f.rel
+	if rel == "" {
+		rel = f.path
 	}
-	lines := strings.Split(string(data), "\n")
-	rel := path
 	var out []Finding
-	isCommonFile := filepath.Base(filepath.Dir(path)) == "common"
-	totalLines := map[string]int{}   // struct -> line of its `total` field
-	listStructs := map[string]bool{} // structs with a `list<...> items` field
-	var keyReqs []string             // file `<name>_key` fields in requests: this IDL needs the upload method
-	hasUploadKind := false           // enum UploadKind (RPC service: the kinds of file it signs links for)
+	isCommonFile := filepath.Base(filepath.Dir(f.path)) == "common"
+	var keyReqs []string // file `<name>_key` fields in requests: this IDL needs the upload method
 	if api {
-		out = append(out, checkDomainFile(rel, lines)...)
+		out = append(out, checkDomainFile(f)...)
 	}
 	// First pass: struct fields.
 	fields := map[string]map[string]bool{} // struct -> field names
-	var shapes []respShape                 // every *Resp struct, in order
-	cur := ""
-	for i, line := range lines {
-		if uploadKindRE.MatchString(line) {
-			hasUploadKind = true
-		}
-		if m := structRE.FindStringSubmatch(line); m != nil {
-			cur = m[1]
-			fields[cur] = map[string]bool{}
-			shapes = append(shapes, respShape{name: cur, line: i + 1})
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(line), "}") {
-			cur = ""
-			continue
-		}
-		if cur == "" {
-			continue
-		}
-		if m := fieldRE.FindStringSubmatch(line); m != nil {
-			typ, name := strings.TrimSpace(m[1]), m[2]
+	for _, st := range f.Structs {
+		cur := st.Name
+		fields[cur] = map[string]bool{}
+		var total *thrift.Field // a list response's total belongs in common.PageInfo
+		list := false
+		for i, fd := range st.Fields {
+			typ, name, line := fd.Type, fd.Name, fd.Source
 			fields[cur][name] = true
 			if !isCommonFile && (name == "page_size" || (name == "page" && typ != "common.PageReq" && typ != "common.PageInfo")) && !ignored(line, "paging") {
-				out = append(out, Finding{rel, i + 1, "paging", fmt.Sprintf("%s.%s: paging is `common.PageReq page` in a request and `common.PageInfo page` in a response (include \"../common/common.thrift\"; the service applies the defaults with pagex.Normalize), not loose page / page_size fields", cur, name)})
+				out = append(out, Finding{rel, fd.Line, "paging", fmt.Sprintf("%s.%s: paging is `common.PageReq page` in a request and `common.PageInfo page` in a response (include \"../common/common.thrift\"; the service applies the defaults with pagex.Normalize), not loose page / page_size fields", cur, name)})
 			}
 			if !isCommonFile && name == "total" {
-				totalLines[cur] = i + 1 // a list response's total belongs in common.PageInfo; checked once the struct is read
+				total = &st.Fields[i]
 			}
 			if !isCommonFile && name == "items" && strings.HasPrefix(typ, "list<") {
-				listStructs[cur] = true
-			}
-			if len(shapes) > 0 && shapes[len(shapes)-1].name == cur {
-				fm := fieldFullRE.FindStringSubmatch(line)
-				sh := &shapes[len(shapes)-1]
-				sh.fields = append(sh.fields, respField{id: fm[1], optional: strings.TrimSpace(fm[2]) == "optional", typ: typ, name: name, line: i + 1, ignored: ignored(line, "no-envelope")})
+				list = true
 			}
 			if !isCommonFile && fileWord.MatchString(name) && !ignored(line, "file-field") {
-				isReq := strings.HasSuffix(cur, "Req")
-				plain := strings.TrimSpace(typ) == "string" || strings.TrimSpace(typ) == "binary"
+				isReq := isReqStruct(cur)
+				plain := typ == "string" || typ == "binary"
 				switch {
 				case strings.HasSuffix(name, "_path"):
-					out = append(out, Finding{rel, i + 1, "file-field", fmt.Sprintf("%s.%s: a file is `<name>_key` in a request (the key the client got with its upload link) and `<name>_url` in a response (the service builds the URL: rt.S3.Public().URL(key) for a public file, rt.S3.PresignGet for a private one); the database stores the key; nothing is a path for a client to complete", cur, name)})
+					out = append(out, Finding{rel, fd.Line, "file-field", fmt.Sprintf("%s.%s: a file is `<name>_key` in a request (the key the client got with its upload link) and `<name>_url` in a response (the service builds the URL: rt.S3.Public().URL(key) for a public file, rt.S3.PresignGet for a private one); the database stores the key; nothing is a path for a client to complete", cur, name)})
 				case strings.HasSuffix(name, "_url") && isReq:
-					out = append(out, Finding{rel, i + 1, "file-field", fmt.Sprintf("%s.%s: a client sends the key of the file it uploaded (`%s_key`), not a URL; the URL is built by the service when it answers", cur, name, strings.TrimSuffix(name, "_url"))})
-				case isReq && (strings.TrimSpace(typ) == "binary" || (plain && fileContentSuffix.MatchString(name))):
-					out = append(out, Finding{rel, i + 1, "file-field", fmt.Sprintf("%s.%s carries the file's content: a file never travels in a request (the gateway body limit is 1 MiB and nothing should buffer it). The client asks the service's GetUploadURL for a presigned PUT link, uploads to S3 itself, and sends the key as `%s_key`", cur, name, fileContentSuffix.ReplaceAllString(name, ""))})
+					out = append(out, Finding{rel, fd.Line, "file-field", fmt.Sprintf("%s.%s: a client sends the key of the file it uploaded (`%s_key`), not a URL; the URL is built by the service when it answers", cur, name, strings.TrimSuffix(name, "_url"))})
+				case isReq && (typ == "binary" || (plain && fileContentSuffix.MatchString(name))):
+					out = append(out, Finding{rel, fd.Line, "file-field", fmt.Sprintf("%s.%s carries the file's content: a file never travels in a request (the gateway body limit is 1 MiB and nothing should buffer it). The client asks the service's GetUploadURL for a presigned PUT link, uploads to S3 itself, and sends the key as `%s_key`", cur, name, fileContentSuffix.ReplaceAllString(name, ""))})
 				case isReq && plain && fileLastWord.MatchString(name):
-					out = append(out, Finding{rel, i + 1, "file-field", fmt.Sprintf("%s.%s is a bare %s field: if it is the file, the client sends the key it got from GetUploadURL as `%s_key` (never the content, never a URL); if it is something about the file, say what (`%s_name`, `%s_type`), or mark the line `// devkit:lint-ignore file-field`", cur, name, typ, name, name, name)})
+					out = append(out, Finding{rel, fd.Line, "file-field", fmt.Sprintf("%s.%s is a bare %s field: if it is the file, the client sends the key it got from GetUploadURL as `%s_key` (never the content, never a URL); if it is something about the file, say what (`%s_name`, `%s_type`), or mark the line `// devkit:lint-ignore file-field`", cur, name, typ, name, name, name)})
 				}
 			}
 			if !isCommonFile && isReqStruct(cur) && fileWord.MatchString(name) && strings.HasSuffix(name, "_key") {
@@ -612,45 +662,24 @@ func checkIDL(path string, api bool, moneyName *regexp.Regexp) ([]Finding, error
 			isMoney := moneyName.MatchString(name) && !countField(name) && !isRate
 			switch {
 			case typ == "double" && (isMoney || isRate) && !ignored(line, "no-float-money"):
-				out = append(out, Finding{rel, i + 1, "no-float-money", fmt.Sprintf("%s.%s is double: money is common.Money and a rate is common.Decimal (strings; floats cannot hold 0.1)", cur, name)})
+				out = append(out, Finding{rel, fd.Line, "no-float-money", fmt.Sprintf("%s.%s is double: money is common.Money and a rate is common.Decimal (strings; floats cannot hold 0.1)", cur, name)})
 			case isMoney && !isMoneyType(typ) && !ignored(line, "money-type"):
-				out = append(out, Finding{rel, i + 1, "money-type", fmt.Sprintf("%s.%s is %s: a money field is common.Money (include \"../common/common.thrift\"; a decimal amount string plus a currency code), or list<common.Money>", cur, name, typ)})
+				out = append(out, Finding{rel, fd.Line, "money-type", fmt.Sprintf("%s.%s is %s: a money field is common.Money (include \"../common/common.thrift\"; a decimal amount string plus a currency code), or list<common.Money>", cur, name, typ)})
 			case isRate && !isRateType(typ) && !ignored(line, "rate-type"):
-				out = append(out, Finding{rel, i + 1, "rate-type", fmt.Sprintf("%s.%s is %s: odds, fee rates, FX rates and percentages are common.Decimal (include \"../common/common.thrift\"; a decimal string like \"1.85\")", cur, name, typ)})
+				out = append(out, Finding{rel, fd.Line, "rate-type", fmt.Sprintf("%s.%s is %s: odds, fee rates, FX rates and percentages are common.Decimal (include \"../common/common.thrift\"; a decimal string like \"1.85\")", cur, name, typ)})
 			}
 		}
-	}
-	for name, line := range totalLines {
-		if listStructs[name] && !ignored(lines[line-1], "paging") {
-			out = append(out, Finding{rel, line, "paging", fmt.Sprintf("%s.total: a list response carries `common.PageInfo page` (page, page_size, total) next to its items, not a loose total", name)})
+		if total != nil && list && !ignored(total.Source, "paging") {
+			out = append(out, Finding{rel, total.Line, "paging", fmt.Sprintf("%s.total: a list response carries `common.PageInfo page` (page, page_size, total) next to its items, not a loose total", cur)})
 		}
 	}
 	// Second pass: methods.
 	returns := map[string]bool{} // struct names a method returns
-	inService := false
 	hasGetUploadURL := false
-	serviceLine := 0
-	for i, line := range lines {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "service ") {
-			inService = true
-			serviceLine = i + 1
-			continue
-		}
-		if inService && strings.HasPrefix(t, "}") {
-			inService = false
-			continue
-		}
-		if !inService {
-			continue
-		}
-		m := methodRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		method, req, ann := m[2], m[3], m[4]
-		returns[strings.TrimPrefix(m[1], "common.")] = true
-		returns[m[1]] = true
+	for _, m := range f.Methods() {
+		method, line := m.Name, m.Source
+		returns[strings.TrimPrefix(m.Returns, "common.")] = true
+		returns[m.Returns] = true
 		if method == "GetUploadURL" {
 			hasGetUploadURL = true
 			// Its response is upload_url + file_key + expires_in and nothing else: a file URL in it ends
@@ -658,71 +687,68 @@ func checkIDL(path string, api bool, moneyName *regexp.Regexp) ([]Finding, error
 			// address that a change of domain, bucket or CDN cannot follow (the key is what is stored;
 			// read endpoints build the URL).
 			if !ignored(line, "upload-method") {
-				for _, f := range sortedFields(fields[strings.TrimPrefix(m[1], "common.")]) {
+				for _, f := range sortedFields(fields[strings.TrimPrefix(m.Returns, "common.")]) {
 					if !uploadRespFields[f] {
-						out = append(out, Finding{rel, i + 1, "upload-method", fmt.Sprintf("GetUploadURL returns %s.%s: the response carries only upload_url, file_key and expires_in. A file URL here gets written into JSON configs or sent back in requests, and the database ends up holding addresses; store the key (`<name>_key`, also inside JSON) and let the read endpoint build the URL", m[1], f)})
+						out = append(out, Finding{rel, m.Line, "upload-method", fmt.Sprintf("GetUploadURL returns %s.%s: the response carries only upload_url, file_key and expires_in. A file URL here gets written into JSON configs or sent back in requests, and the database ends up holding addresses; store the key (`<name>_key`, also inside JSON) and let the read endpoint build the URL", m.Returns, f)})
 					}
 				}
 			}
 		} else if !isCommonFile && uploadMethod.MatchString(method) && !ignored(line, "upload-method") {
-			out = append(out, Finding{rel, i + 1, "upload-method", fmt.Sprintf("%s: a service has one upload method, GetUploadURL(kind, content_type) → upload_url + file_key, and a kind per file (enum UploadKind in an RPC service, a string in a gateway); not one method per file field. Add a kind instead of this method", method)})
+			out = append(out, Finding{rel, m.Line, "upload-method", fmt.Sprintf("%s: a service has one upload method, GetUploadURL(kind, content_type) → upload_url + file_key, and a kind per file (enum UploadKind in an RPC service, a string in a gateway); not one method per file field. Add a kind instead of this method", method)})
 		}
-		prev := ""
-		for j := i - 1; j >= 0; j-- {
-			if strings.TrimSpace(lines[j]) == "" {
-				continue
-			}
-			prev = strings.TrimSpace(lines[j])
-			break
-		}
-		if !strings.HasPrefix(prev, "//") && !strings.HasPrefix(prev, "/*") && !strings.HasSuffix(prev, "*/") && !ignored(line, "method-comment") {
-			out = append(out, Finding{rel, i + 1, "method-comment", fmt.Sprintf("%s has no comment: the first sentence is the endpoint's title in /docs", method)})
+		if !m.Commented && !ignored(line, "method-comment") {
+			out = append(out, Finding{rel, m.Line, "method-comment", fmt.Sprintf("%s has no comment: the first sentence is the endpoint's title in /docs", method)})
 		}
 		// the first sentence of the comment is the /docs sidebar entry: short, no punctuation
 		if api && !ignored(line, "method-title") {
-			if title, ok := methodTitle(lines, i); ok {
+			if title, ok := methodTitle(m.Comment); ok {
 				if n := len([]rune(title)); n > maxTitleRunes {
-					out = append(out, Finding{rel, i + 1, "method-title", fmt.Sprintf("%s: its title %q is %d characters, at most %d: the first sentence of the comment is the entry in the /docs sidebar, so keep it a short noun phrase (登录, 角色列表, 找回密码 1 核对账号) and put rules, codes and details after the first 。", method, title, n, maxTitleRunes)})
+					out = append(out, Finding{rel, m.Line, "method-title", fmt.Sprintf("%s: its title %q is %d characters, at most %d: the first sentence of the comment is the entry in the /docs sidebar, so keep it a short noun phrase (登录, 角色列表, 找回密码 1 核对账号) and put rules, codes and details after the first 。", method, title, n, maxTitleRunes)})
 				} else if titlePunct.MatchString(title) {
-					out = append(out, Finding{rel, i + 1, "method-title", fmt.Sprintf("%s: its title %q contains punctuation: the first sentence of the comment is the entry in the /docs sidebar, a short noun phrase without ，、；：（）; put details after the first 。 and prefix a group with · or a number (验证码·查询, 找回密码 1 核对账号), not ：, which apidoc treats as the end of the title", method, title)})
+					out = append(out, Finding{rel, m.Line, "method-title", fmt.Sprintf("%s: its title %q contains punctuation: the first sentence of the comment is the entry in the /docs sidebar, a short noun phrase without ，、；：（）; put details after the first 。 and prefix a group with · or a number (验证码·查询, 找回密码 1 核对账号), not ：, which apidoc treats as the end of the title", method, title)})
 				}
 			}
 		}
 		// a brute-force surface needs its own request-rate limit
-		if api && sensitiveMethod.MatchString(method+" "+ann) && !commentBlockHas(lines, i, limitTag) && !ignored(line, "limit") {
-			out = append(out, Finding{rel, i + 1, "limit", fmt.Sprintf("%s takes credentials or codes: add `// @limit <count>/m` above it (per client IP; the gateway's guard enforces it), for example `// @limit 30/m`", method)})
+		where, isGet := method, false
+		for _, r := range m.Routes {
+			where += " " + r.Path
+			isGet = isGet || r.Verb == "get"
 		}
-		isGet := strings.Contains(ann, "api.get")
-		if readName.MatchString(method) || isGet || ignored(line, "request-id") {
+		if limit, _ := m.Tag("limit"); api && sensitiveMethod.MatchString(where) && limit == "" && !ignored(line, "limit") {
+			out = append(out, Finding{rel, m.Line, "limit", fmt.Sprintf("%s takes credentials or codes: add `// @limit <count>/m` above it (per client IP; the gateway's guard enforces it), for example `// @limit 30/m`", method)})
+		}
+		if isReadMethod(method) || isGet || ignored(line, "request-id") {
 			continue
 		}
-		if !fields[req]["request_id"] {
-			what := "RPC method"
+		if !fields[m.Request]["request_id"] {
+			what, req := "RPC method", m.Request
 			if api {
 				what = "POST endpoint"
 			}
-			out = append(out, Finding{rel, i + 1, "request-id", fmt.Sprintf("%s %s looks like a write (name does not read like a query) but %s has no request_id field; add `1: string request_id` so the framework makes it idempotent, or mark the line `// devkit:lint-ignore request-id` if it truly changes nothing", what, method, req)})
+			if req == "" {
+				req = "a method without a request"
+			}
+			out = append(out, Finding{rel, m.Line, "request-id", fmt.Sprintf("%s %s looks like a write (name does not read like a query) but %s has no request_id field; add `1: string request_id` so the framework makes it idempotent, or mark the line `// devkit:lint-ignore request-id` if it truly changes nothing", what, method, req)})
 		}
 	}
-	if len(keyReqs) > 0 && !hasGetUploadURL && serviceLine > 0 && !ignored(lines[serviceLine-1], "upload-method") {
-		what := "the one upload method GetUploadURL(kind, content_type) → upload_url + file_key"
-		if !api && !hasUploadKind {
-			what += " and an enum UploadKind listing the kinds of file it signs links for"
-		}
-		out = append(out, Finding{rel, serviceLine, "upload-method", fmt.Sprintf("requests carry file keys (%s) but this service has no GetUploadURL: the client must get each key from %s, and the write method checks the key is the caller's and the object exists (Stat) before storing it", strings.Join(keyReqs, ", "), what)})
-	}
-	var responses []respShape
-	for _, sh := range shapes {
-		if returns[sh.name] || strings.HasSuffix(sh.name, "Resp") {
-			responses = append(responses, sh)
+	if len(keyReqs) > 0 && !hasGetUploadURL && len(f.Services) > 0 {
+		if svc := f.Services[len(f.Services)-1]; !ignored(svc.Source, "upload-method") {
+			what := "the one upload method GetUploadURL(kind, content_type) → upload_url + file_key"
+			if !api && !slices.Contains(f.Enums, "UploadKind") {
+				what += " and an enum UploadKind listing the kinds of file it signs links for"
+			}
+			out = append(out, Finding{rel, svc.Line, "upload-method", fmt.Sprintf("requests carry file keys (%s) but this service has no GetUploadURL: the client must get each key from %s, and the write method checks the key is the caller's and the object exists (Stat) before storing it", strings.Join(keyReqs, ", "), what)})
 		}
 	}
-	out = append(out, checkRespShapes(rel, responses, api)...)
-	return out, nil
+	var responses []thrift.Struct
+	for _, st := range f.Structs {
+		if returns[st.Name] || strings.HasSuffix(st.Name, "Resp") {
+			responses = append(responses, st)
+		}
+	}
+	return append(out, checkRespShapes(rel, responses, api)...)
 }
-
-// uploadKindRE: the enum an RPC service declares its upload kinds in.
-var uploadKindRE = regexp.MustCompile(`^\s*enum\s+UploadKind\s*\{`)
 
 // isReqStruct: a request struct (the input of a method).
 func isReqStruct(name string) bool { return strings.HasSuffix(name, "Req") }
@@ -731,8 +757,6 @@ func isReqStruct(name string) bool { return strings.HasSuffix(name, "Req") }
 // one-time codes, which someone will try to guess.
 var sensitiveMethod = regexp.MustCompile(`(?i)login|register|signup|password|passwd|otp|captcha|verifycode|sendcode|sms|resetpwd|forgot`)
 
-var limitTag = regexp.MustCompile(`@limit\s+\S+`)
-
 // maxTitleRunes: a method title is a menu entry, not a sentence.
 const maxTitleRunes = 12
 
@@ -740,21 +764,13 @@ const maxTitleRunes = 12
 // group prefix written with ：, which apidoc cuts the title at).
 var titlePunct = regexp.MustCompile(`[，、；：（）,;:()]`)
 
-// methodTitle returns the title apidoc shows for the method on line i: the
-// first sentence (up to the first 。 or ". ") of the first comment line
-// above it that is not a directive (@public, @perm, ...). ok is false when
-// there is no such line (method-comment reports that).
-func methodTitle(lines []string, i int) (title string, ok bool) {
-	var block []string
-	for j := i - 1; j >= 0; j-- {
-		t := strings.TrimSpace(lines[j])
-		if t == "" || !(strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*")) {
-			break
-		}
+// methodTitle returns the title apidoc shows for a method: the first sentence
+// (up to the first 。 or ". ") of the first line of the comment above it that
+// is not a directive (@public, @perm, ...). ok is false when there is no such
+// line (method-comment reports that).
+func methodTitle(comment []string) (title string, ok bool) {
+	for _, t := range comment {
 		t = strings.TrimSpace(strings.TrimLeft(t, "/* "))
-		block = append([]string{t}, block...)
-	}
-	for _, t := range block {
 		if t == "" || strings.HasPrefix(t, "@") || strings.HasPrefix(t, "devkit:") {
 			continue
 		}
@@ -766,21 +782,6 @@ func methodTitle(lines []string, i int) (title string, ok bool) {
 		return strings.TrimSpace(t), true
 	}
 	return "", false
-}
-
-// commentBlockHas reports whether the comment lines right above line i
-// contain a match of re.
-func commentBlockHas(lines []string, i int, re *regexp.Regexp) bool {
-	for j := i - 1; j >= 0; j-- {
-		t := strings.TrimSpace(lines[j])
-		if t == "" || !(strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*")) {
-			return false
-		}
-		if re.MatchString(t) {
-			return true
-		}
-	}
-	return false
 }
 
 // bizLiteral: NewBizStatusError(<anything>, "...") with a string literal as the message.

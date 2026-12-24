@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -23,45 +22,19 @@ import (
 const verifyPermsRule = "verify-perms"
 
 var (
-	permTagRE      = regexp.MustCompile(`@perm\s+(\S+)`)
-	apiPathRE      = regexp.MustCompile(`api\.(?:post|get|put|delete|patch)\s*=\s*"([^"]+)"`)
 	verifyPathRE   = regexp.MustCompile(`"(/v\d+/[A-Za-z0-9_/]+)"`)
 	verifyPermLine = regexp.MustCompile(`^(\S+)\s+(\S+)\s*$`)
 )
 
 // gatewayPermPaths: path → @perm of every method in the gateway's domain files that declares one.
-func gatewayPermPaths(idlDir, service string) map[string]string {
-	files, _ := filepath.Glob(filepath.Join(idlDir, service, "*.thrift"))
-	sort.Strings(files)
+func gatewayPermPaths(idl []idlFile) map[string]string {
 	out := map[string]string{}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			continue
-		}
-		lines := strings.Split(string(data), "\n")
-		in := false
-		for i, line := range lines {
-			t := strings.TrimSpace(line)
-			switch {
-			case strings.HasPrefix(t, "service ") && strings.HasSuffix(t, "{"):
-				in = true
-			case in && strings.HasPrefix(t, "}"):
-				in = false
-			case in && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#"):
-				p := apiPathRE.FindStringSubmatch(line)
-				if p == nil {
-					continue
-				}
-				for j := i - 1; j >= 0; j-- {
-					c := strings.TrimSpace(lines[j])
-					if c == "" || !(strings.HasPrefix(c, "//") || strings.HasPrefix(c, "*") || strings.HasPrefix(c, "/*")) {
-						break
-					}
-					if m := permTagRE.FindStringSubmatch(c); m != nil {
-						out[p[1]] = m[1]
-						break
-					}
+	for _, f := range idl {
+		for _, m := range f.Methods() {
+			perm, _ := m.Tag("perm")
+			if point := strings.Fields(perm); len(point) > 0 {
+				for _, r := range m.Routes {
+					out[r.Path] = point[0]
 				}
 			}
 		}
@@ -115,10 +88,10 @@ func loadVerifyPerms(path, rel string) (map[string]map[string]verifyGrant, []Fin
 	return out, errs
 }
 
-// checkVerifyPerms runs rule verify-perms for one gateway.
-func checkVerifyPerms(root, idlDir, service, registry string) []Finding {
+// checkVerifyPerms runs rule verify-perms for one gateway; idl is its domain files.
+func checkVerifyPerms(root, idlDir, service, registry string, idl []idlFile) []Finding {
 	rel := filepath.ToSlash(filepath.Join("idl", registry))
-	paths := gatewayPermPaths(idlDir, service)
+	paths := gatewayPermPaths(idl)
 	if len(paths) == 0 {
 		return nil // 没有 @perm 的网关（玩家网关、代理后台）：检查账号不需要权限点
 	}

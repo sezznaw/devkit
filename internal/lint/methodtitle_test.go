@@ -42,10 +42,11 @@ service S {
 	p := filepath.Join(dir, "auth.thrift")
 	os.WriteFile(p, []byte(idl), 0o644)
 	_, mn := moneyPattern(nil)
-	fs, err := checkIDL(p, true, mn)
+	tf, err := readIDLFile(p, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fs := checkIDL(tf, true, mn)
 	var titles []string
 	for _, f := range fs {
 		if f.Rule == "method-title" {
@@ -62,10 +63,7 @@ service S {
 		t.Errorf("ListAudit is reported for its comma: %s", titles[1])
 	}
 	// An RPC service has no /docs: not checked.
-	fs, err = checkIDL(p, false, mn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fs = checkIDL(tf, false, mn)
 	for _, f := range fs {
 		if f.Rule == "method-title" {
 			t.Errorf("RPC IDL must not get method-title findings: %s", f.Message)

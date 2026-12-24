@@ -114,10 +114,11 @@ service S {
 	p := filepath.Join(dir, "s.thrift")
 	os.WriteFile(p, []byte(idl), 0o644)
 	_, mn := moneyPattern(nil)
-	fs, err := checkIDL(p, true, mn)
+	tf, err := readIDLFile(p, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fs := checkIDL(tf, true, mn)
 	got := joinRules(fs)
 	if strings.Count(got, "request-id") != 1 || !strings.Contains(joinMessages(fs), "WalletTransfer") {
 		t.Errorf("only WalletTransfer lacks request_id: %v", fs)
@@ -199,10 +200,11 @@ service S {
 	p := filepath.Join(dir, "ser-member.thrift")
 	os.WriteFile(p, []byte(idl), 0o644)
 	_, mn := moneyPattern(nil)
-	fs, err := checkIDL(p, false, mn)
+	tf, err := readIDLFile(p, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fs := checkIDL(tf, false, mn)
 	got, msgs := joinRules(fs), joinMessages(fs)
 	// banner (binary), logo_data, cover_base64, icon (bare): four; file_name, document_type,
 	// export_format, photo_key and the ignored selfie are fine
@@ -238,7 +240,8 @@ service S {
 `
 	p2 := filepath.Join(dir, "ser-x.thrift")
 	os.WriteFile(p2, []byte(idl2), 0o644)
-	fs, _ = checkIDL(p2, false, mn)
+	tf2, _ := readIDLFile(p2, "")
+	fs = checkIDL(tf2, false, mn)
 	if strings.Count(joinRules(fs), "upload-method") != 1 || !strings.Contains(joinMessages(fs), "enum UploadKind") || !strings.Contains(joinMessages(fs), "logo_key") {
 		t.Errorf("keys without GetUploadURL: %v", fs)
 	}
@@ -262,12 +265,14 @@ service S {
 `
 	p4 := filepath.Join(dir, "ser-up.thrift")
 	os.WriteFile(p4, []byte(idl4), 0o644)
-	fs, _ = checkIDL(p4, false, mn)
+	tf4, _ := readIDLFile(p4, "")
+	fs = checkIDL(tf4, false, mn)
 	if strings.Count(joinRules(fs), "upload-method") != 1 || !strings.Contains(joinMessages(fs), "GetUploadURLResp.file_url") {
 		t.Errorf("a file URL in the upload response is one upload-method finding: %v", fs)
 	}
 	os.WriteFile(p4, []byte(strings.Replace(idl4, "    4: optional string file_url\n", "", 1)), 0o644)
-	fs, _ = checkIDL(p4, false, mn)
+	tf4, _ = readIDLFile(p4, "")
+	fs = checkIDL(tf4, false, mn)
 	if strings.Contains(joinRules(fs), "upload-method") {
 		t.Errorf("upload_url + file_key + expires_in is the allowed response: %v", fs)
 	}
@@ -275,7 +280,8 @@ service S {
 	// the same line-level opt-out on the service line
 	idl3 := strings.Replace(idl2, "service S {", "service S { // devkit:lint-ignore upload-method", 1)
 	os.WriteFile(p2, []byte(idl3), 0o644)
-	fs, _ = checkIDL(p2, false, mn)
+	tf2, _ = readIDLFile(p2, "")
+	fs = checkIDL(tf2, false, mn)
 	if strings.Contains(joinRules(fs), "upload-method") {
 		t.Errorf("ignored: %v", fs)
 	}
@@ -414,14 +420,15 @@ service S {
     MemberGetProfileResp MemberGetProfile(1: MemberGetProfileReq req) (api.post="/v1/member/getProfile")
 }
 `), 0o644)
-	fs, err := checkIDL(f, true, regexp.MustCompile(`$^`))
+	tf, err := readIDLFile(f, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	fs := checkIDL(tf, true, regexp.MustCompile(`$^`))
 	if strings.Count(joinRules(fs), "limit") != 1 {
 		t.Errorf("login without @limit, register with, profile not sensitive: %v", fs)
 	}
-	fs, _ = checkIDL(f, false, regexp.MustCompile(`$^`))
+	fs = checkIDL(tf, false, regexp.MustCompile(`$^`))
 	if strings.Contains(joinRules(fs), "limit") {
 		t.Errorf("RPC IDLs have no routes to limit: %v", fs)
 	}

@@ -22,11 +22,11 @@ func lintIDL(t *testing.T, api bool, src string) []Finding {
 	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := checkIDL(p, api, regexp.MustCompile(`^$`))
+	f, err := readIDLFile(p, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fs
+	return checkIDL(f, api, regexp.MustCompile(`^$`))
 }
 
 func rules(fs []Finding, rule string) []Finding {

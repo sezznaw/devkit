@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 // 规则 rpc-uid-from-ctx：玩家网关调得到的 RPC 方法，不能按请求体里的 uid 办事。
@@ -35,7 +37,9 @@ var reqUIDRead = regexp.MustCompile(`\breq\.(Get)?(Uid|UID|MemberUid|MemberUID)\
 // ctxUIDCall：从 ctx 取登录者的四个 helper，出现任意一个就算方法自己核对了身份。
 var ctxUIDCall = regexp.MustCompile(`\bkitexx\.(UID|MustUID|LoginUID|CheckMemberUID)\(`)
 
-// targetUIDTag：IDL 方法注释里的豁免标记——这个方法的 uid 是被操作的对象，不是登录者。
+// targetUIDTag：IDL 方法注释里的豁免标记——这个方法的 uid 是被操作的对象，不是登录者。别的标记要写在一行注释的开头才算
+// （thrift.Method.Tag），这个在句子中间也算：它只有 lint 读，已有的 IDL 里就有「agent_uid 是被判定的代理（@target-uid）」
+// 这样的写法，写的人的意思很清楚。
 var targetUIDTag = regexp.MustCompile(`@target-uid\b`)
 
 // columnFunc：列首的 func，前一个方法体到这里为止。
@@ -44,8 +48,8 @@ var columnFunc = regexp.MustCompile(`^func\b`)
 const uidRule = "rpc-uid-from-ctx"
 
 // checkUIDFromCtx 跑规则 rpc-uid-from-ctx。goFiles 是 businessGoFiles 的结果（只看 handler/ 下的），
-// idlFile 是该服务的 IDL（读 @target-uid 豁免），gateways 是 lint.player_gateways；没配就不跑。
-func checkUIDFromCtx(root string, goFiles []string, idlFile string, gateways []string) []Finding {
+// idl 是该服务的 IDL（读 @target-uid 豁免，可以是 nil），gateways 是 lint.player_gateways；没配就不跑。
+func checkUIDFromCtx(root string, goFiles []string, idl *thrift.File, gateways []string) []Finding {
 	if len(gateways) == 0 {
 		return nil
 	}
@@ -53,7 +57,10 @@ func checkUIDFromCtx(root string, goFiles []string, idlFile string, gateways []s
 	if len(reach.all) == 0 && len(reach.methods) == 0 {
 		return nil
 	}
-	exempt := idlTaggedMethods(idlFile, targetUIDTag)
+	exempt := map[string]bool{}
+	for _, m := range idl.Methods() {
+		exempt[m.Name] = targetUIDTag.MatchString(strings.Join(m.Comment, "\n"))
+	}
 	var out []Finding
 	for _, rel := range goFiles {
 		if !strings.HasPrefix(rel, "handler"+string(filepath.Separator)) {
@@ -210,29 +217,4 @@ func codeOf(line string) string {
 		return line[:i]
 	}
 	return line
-}
-
-// idlTaggedMethods 回 IDL 文件 service 块里、上方注释块含 tag 的方法名；文件不存在回空表。
-func idlTaggedMethods(path string, tag *regexp.Regexp) map[string]bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	lines := strings.Split(string(data), "\n")
-	out := map[string]bool{}
-	in := false
-	for i, line := range lines {
-		t := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(t, "service ") && strings.HasSuffix(t, "{"):
-			in = true
-		case in && strings.HasPrefix(t, "}"):
-			in = false
-		case in && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#"):
-			if m := idlMethodRE.FindStringSubmatch(line); m != nil && commentBlockHas(lines, i, tag) {
-				out[m[1]] = true
-			}
-		}
-	}
-	return out
 }

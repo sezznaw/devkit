@@ -17,7 +17,11 @@ service WalletService {
 }
 `
 	p := writeIDL(t, "wallet.thrift", good)
-	fs, _ := checkIDL(p, true, moneyName)
+	f, err := readIDLFile(p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := checkIDL(f, true, moneyName)
 	for _, f := range fs {
 		if f.Rule == "domain-file" || f.Rule == "domain-path" || f.Rule == "domain-include" {
 			t.Fatalf("good domain flagged: %v", f)
@@ -35,7 +39,8 @@ service WalletService {
 }
 `
 	p = writeIDL(t, "wallet.thrift", bad)
-	fs, _ = checkIDL(p, true, moneyName)
+	f, _ = readIDLFile(p, "")
+	fs = checkIDL(f, true, moneyName)
 	want := map[string]int{"domain-file": 1, "domain-path": 1, "domain-include": 1}
 	for _, f := range fs {
 		if _, ok := want[f.Rule]; ok {
@@ -49,13 +54,15 @@ service WalletService {
 	}
 	// docs-only file: nothing to say
 	p = writeIDL(t, "docs.thrift", "// @docs title: x\n")
-	fs, _ = checkIDL(p, true, moneyName)
+	f, _ = readIDLFile(p, "")
+	fs = checkIDL(f, true, moneyName)
 	if len(fs) != 0 {
 		t.Fatalf("docs file flagged: %v", fs)
 	}
 	// RPC files are not domain files
 	p = writeIDL(t, "ser-member.thrift", "namespace go ser_member\nstruct R {}\nservice S {\n    // x\n    R Get(1: R req)\n}\n")
-	fs, _ = checkIDL(p, false, moneyName)
+	f, _ = readIDLFile(p, "")
+	fs = checkIDL(f, false, moneyName)
 	for _, f := range fs {
 		if f.Rule == "domain-file" {
 			t.Fatalf("rpc flagged: %v", f)

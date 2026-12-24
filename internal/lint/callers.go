@@ -1,15 +1,15 @@
 package lint
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 // Every method of an RPC service is named in the callers rules of each of its
@@ -18,13 +18,10 @@ import (
 // new method nobody listed would answer 1007 to its first caller after the
 // release. A method nobody else calls is listed with allow: [<the service>].
 
-// idlMethodRE: `<return type> Name(` inside a service block.
-var idlMethodRE = regexp.MustCompile(`^\s*[\w.<>, ]+\s+(\w+)\s*\(`)
-
-func checkCallers(root, idlFile string) []Finding {
-	methods := serviceBlockMethods(idlFile)
+func checkCallers(root string, idl *thrift.File) []Finding {
+	methods := idl.Methods()
 	if len(methods) == 0 {
-		return nil
+		return nil // idl-service reports it
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "conf", "*.yaml"))
 	sort.Strings(files)
@@ -50,8 +47,8 @@ func checkCallers(root, idlFile string) []Finding {
 		}
 		var missing []string
 		for _, m := range methods {
-			if !named[m] {
-				missing = append(missing, m)
+			if !named[m.Name] {
+				missing = append(missing, m.Name)
 			}
 		}
 		if len(missing) > 0 {
@@ -89,34 +86,6 @@ func parseCallerRules(b []byte) ([]callerRule, error) {
 		return nil, err
 	}
 	return conf.Callers.Rules, nil
-}
-
-// serviceBlockMethods lists the method names of the Thrift file's service
-// blocks.
-func serviceBlockMethods(path string) []string {
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer fh.Close()
-	sc := bufio.NewScanner(fh)
-	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
-	var out []string
-	in := false
-	for sc.Scan() {
-		t := strings.TrimSpace(sc.Text())
-		switch {
-		case strings.HasPrefix(t, "service ") && strings.HasSuffix(t, "{"):
-			in = true
-		case in && strings.HasPrefix(t, "}"):
-			in = false
-		case in && !strings.HasPrefix(t, "//") && !strings.HasPrefix(t, "#"):
-			if m := idlMethodRE.FindStringSubmatch(sc.Text()); m != nil {
-				out = append(out, m[1])
-			}
-		}
-	}
-	return out
 }
 
 // lineOfKey is the 1-based line where a top-level key starts, 0 if absent.

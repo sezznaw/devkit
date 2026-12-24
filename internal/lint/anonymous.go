@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 // 免登录契约（2026-10-24）：网关没有登录态时能调的 RPC 方法，在被调服务的 IDL 方法注释上标 `// @anonymous`，
@@ -27,8 +29,6 @@ const (
 )
 
 var (
-	anonymousTag = regexp.MustCompile(`@anonymous\b`)
-	publicTag    = regexp.MustCompile(`@public\b`)
 	// depsClient 认 deps/deps.go 里的客户端字段：`Member sermemberservice.Client`（可带 var）。
 	depsClient = regexp.MustCompile(`^\s*(?:var\s+)?([A-Z]\w*)\s+(\w+)service\.Client\b`)
 	// depsCall 认网关代码里对 RPC 客户端的调用：deps.Member.Register(。
@@ -37,8 +37,6 @@ var (
 	useMiddleware = regexp.MustCompile(`\.Use\(([^()]*(?:\([^()]*\))?[^()]*)\)`)
 	// goFuncDecl 认一个顶层函数 / 方法声明，取名字。
 	goFuncDecl = regexp.MustCompile(`^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(`)
-	// thriftService 认 thrift 的 service 声明。
-	thriftService = regexp.MustCompile(`^\s*service\s+(\w+)\b`)
 	// identCall 认函数体里的调用：可带一个限定词（包名或变量名）。不带限定词的只在同一目录里找，
 	// 带限定词的只在目录名等于限定词的包里找（rolepin.Load → internal/rolepin），避免同名函数跨包串线。
 	identCall = regexp.MustCompile(`(?:\b(\w+)\.)?\b([A-Za-z_]\w*)\(`)
@@ -67,8 +65,8 @@ func loadAnonymous(path string) (list []string, present bool, err error) {
 }
 
 // checkAnonymousCoverage 跑规则 anonymous-coverage：RPC 服务每份 conf 的 identity.anonymous 与 IDL 上的 @anonymous 一致。
-func checkAnonymousCoverage(root, idlFile string) []Finding {
-	tagged := idlTaggedMethods(idlFile, anonymousTag)
+func checkAnonymousCoverage(root string, idl *thrift.File) []Finding {
+	tagged := taggedMethods(idl, "anonymous")
 	files, _ := filepath.Glob(filepath.Join(root, "conf", "*.yaml"))
 	sort.Strings(files)
 	var out []Finding
@@ -168,23 +166,23 @@ func depsClients(root string) map[string]string {
 	return out
 }
 
-// idlServices 扫 idl 目录：thrift service 名（小写）→ 该服务的 IDL 文件。
-func idlServices(idlDir string) map[string]string {
-	out := map[string]string{}
+// callee 是一个 RPC 服务：IDL 目录名，和它 IDL 上标了 @anonymous 的方法。
+type callee struct {
+	name      string
+	anonymous map[string]bool
+}
+
+// idlServices 扫 idl 目录：thrift service 名（小写）→ 该服务。
+func idlServices(idlDir string) map[string]callee {
+	out := map[string]callee{}
 	dirs, _ := os.ReadDir(idlDir)
 	for _, d := range dirs {
-		if !d.IsDir() {
-			continue
-		}
-		f := filepath.Join(idlDir, d.Name(), d.Name()+".thrift")
-		data, err := os.ReadFile(f)
+		f, err := thrift.Read(filepath.Join(idlDir, d.Name(), d.Name()+".thrift"))
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if m := thriftService.FindStringSubmatch(line); m != nil {
-				out[strings.ToLower(m[1])] = f
-			}
+		for _, s := range f.Services {
+			out[strings.ToLower(s.Name)] = callee{d.Name(), taggedMethods(f, "anonymous")}
 		}
 	}
 	return out
@@ -272,13 +270,12 @@ func reachableCalls(fn goFunc, funcs map[string][]goFunc, seen map[string]bool) 
 	return out
 }
 
-// checkPublicAnonymous 跑规则 public-anonymous（只对网关）：@public 接口和中间件调到的 RPC 方法必须在被调服务的 IDL 上标 @anonymous。
-func checkPublicAnonymous(root, idlDir, service string, goFiles []string) []Finding {
-	domainFiles, _ := filepath.Glob(filepath.Join(idlDir, service, "*.thrift"))
-	sort.Strings(domainFiles)
+// checkPublicAnonymous 跑规则 public-anonymous（只对网关，idl 是它的领域文件）：@public 接口和中间件调到的 RPC 方法必须在
+// 被调服务的 IDL 上标 @anonymous。
+func checkPublicAnonymous(root, idlDir string, idl []idlFile, goFiles []string) []Finding {
 	public := map[string]bool{}
-	for _, f := range domainFiles {
-		for m := range idlTaggedMethods(f, publicTag) {
+	for _, f := range idl {
+		for m := range taggedMethods(f.File, "public") {
 			public[m] = true
 		}
 	}
@@ -288,15 +285,6 @@ func checkPublicAnonymous(root, idlDir, service string, goFiles []string) []Find
 		return nil
 	}
 	services := idlServices(idlDir)
-	taggedCache := map[string]map[string]bool{}
-	anonymousIn := func(idlFile, method string) bool {
-		t, ok := taggedCache[idlFile]
-		if !ok {
-			t = idlTaggedMethods(idlFile, anonymousTag)
-			taggedCache[idlFile] = t
-		}
-		return t[method]
-	}
 	type entry struct {
 		name string
 		kind string // 接口 / 中间件
@@ -337,8 +325,8 @@ func checkPublicAnonymous(root, idlDir, service string, goFiles []string) []Find
 			if !ok {
 				continue
 			}
-			idlFile, ok := services[pkg]
-			if !ok || anonymousIn(idlFile, c.method) || ignored(c.raw, publicAnonymousRule) {
+			svc, ok := services[pkg]
+			if !ok || svc.anonymous[c.method] || ignored(c.raw, publicAnonymousRule) {
 				continue
 			}
 			key := fmt.Sprintf("%s:%d:%s", c.rel, c.line, c.method)
@@ -346,14 +334,13 @@ func checkPublicAnonymous(root, idlDir, service string, goFiles []string) []Find
 				continue
 			}
 			reported[key] = true
-			callee := filepath.Base(filepath.Dir(idlFile))
 			what := fmt.Sprintf("@public 接口 %s", r.name)
 			if r.kind == "中间件" {
 				what = fmt.Sprintf("%s %s（对免登录的请求也会跑）", r.kind, r.name)
 			}
 			out = append(out, Finding{c.rel, c.line, publicAnonymousRule,
 				fmt.Sprintf("%s 调了 %s.%s，它在 %s 的 IDL 方法注释上没有 // @anonymous：此时网关没有登录态，被调方按 identity.require_login 会回 1004。方法本来就该免登录的，在 %s 的 IDL 方法注释加 // @anonymous 并写进它四份 conf 的 identity.anonymous（lint anonymous-coverage 会核对）；这次调用其实带着刚签出的登录态（kitexx.WithIdentity + WithToken）或只在登录后运行的，在这一行行尾写 //devkit:lint-ignore public-anonymous 并说明",
-					what, callee, c.method, callee, callee)})
+					what, svc.name, c.method, svc.name, svc.name)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

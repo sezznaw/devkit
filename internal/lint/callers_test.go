@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 func TestCheckCallers(t *testing.T) {
@@ -30,7 +32,11 @@ service Svc {
 	write(filepath.Join(root, "conf", "dev.yaml"), "service:\n  name: svc\ncallers:\n  default: deny\n  rules:\n    - methods: [Ping, Get]\n      allow: [\"*\"]\n")
 	write(filepath.Join(root, "conf", "prod.yaml"), "callers:\n  rules:\n    - methods: [\"*\"]\n      allow: [ser-a]\n")
 	write(filepath.Join(root, "conf", "uat.yaml"), "log:\n  level: info\n")
-	got := checkCallers(root, idl)
+	f, err := thrift.Read(idl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := checkCallers(root, f)
 	if len(got) != 2 {
 		t.Fatalf("%v", got)
 	}

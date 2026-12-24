@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sezznaw/devkit/internal/thrift"
 )
 
 const anonMemberIDL = `namespace go ser_member
@@ -42,7 +44,11 @@ func TestAnonymousCoverage(t *testing.T) {
 	uidWrite(t, filepath.Join(root, "conf", "prod.yaml"), "identity:\n  anonymous: [Register, GetProfile]\n")
 	uidWrite(t, filepath.Join(root, "conf", "uat.yaml"), "identity:\n  anonymous: [\"*\"]\n")
 	uidWrite(t, filepath.Join(root, "conf", "local.yaml"), "service:\n  name: x\n") // 没写 identity 段
-	fs := checkAnonymousCoverage(root, idl)
+	f, err := thrift.Read(idl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := checkAnonymousCoverage(root, f)
 	got := map[string]int{}
 	for _, f := range fs {
 		if f.Rule != anonymousCoverageRule {
@@ -59,7 +65,11 @@ func TestAnonymousCoverage(t *testing.T) {
 	idl2 := filepath.Join(root2, "idl", "ser-x", "ser-x.thrift")
 	uidWrite(t, idl2, "service X {\n    // 健康\n    PingResp Ping(1: PingReq req)\n}\n")
 	uidWrite(t, filepath.Join(root2, "conf", "dev.yaml"), "service:\n  name: x\n")
-	if fs := checkAnonymousCoverage(root2, idl2); len(fs) != 0 {
+	f2, err := thrift.Read(idl2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := checkAnonymousCoverage(root2, f2); len(fs) != 0 {
 		t.Fatalf("silent expected: %+v", fs)
 	}
 }
@@ -126,7 +136,8 @@ func Setup() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fs := checkPublicAnonymous(root, idlDir, "ser-api", goFiles)
+	idlFiles, _ := serviceIDL(idlDir, "ser-api", true)
+	fs := checkPublicAnonymous(root, idlDir, idlFiles, goFiles)
 	var got []string
 	for _, f := range fs {
 		if f.Rule != publicAnonymousRule {

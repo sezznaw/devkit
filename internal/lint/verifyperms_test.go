@@ -60,7 +60,8 @@ func checks() {
 // TY-108 之后的复盘：ba1942b 在检查里调了 risk.turnover.view 的接口而种子没有，发布被 403 卡住；登记了才过。
 func TestVerifyPermsReportsUngrantedPoint(t *testing.T) {
 	root, idl := verifyPermsFixture(t, "# 部署后检查账号\nser-x-api other.view\n", verifyGoRisk)
-	got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt")
+	idlFiles, _ := serviceIDL(idl, "ser-x-api", true)
+	got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt", idlFiles)
 	var verifyGo, stale int
 	for _, f := range got {
 		switch {
@@ -77,14 +78,16 @@ func TestVerifyPermsReportsUngrantedPoint(t *testing.T) {
 	}
 
 	root, idl = verifyPermsFixture(t, "ser-x-api risk.turnover.view\nser-y-api whatever.view\n", verifyGoRisk)
-	if got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt"); len(got) != 0 {
+	idlFiles, _ = serviceIDL(idl, "ser-x-api", true)
+	if got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt", idlFiles); len(got) != 0 {
 		t.Fatalf("granted: want no findings, got %v", got)
 	}
 }
 
 func TestVerifyPermsRegistryRejectsWritesAndWildcards(t *testing.T) {
 	root, idl := verifyPermsFixture(t, "ser-x-api risk.turnover.view\nser-x-api risk.turnover.manage\nser-x-api risk.*\nser-x-api\nser-x-api risk.turnover.view\n", verifyGoRisk)
-	got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt")
+	idlFiles, _ := serviceIDL(idl, "ser-x-api", true)
+	got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt", idlFiles)
 	lines := map[int]bool{}
 	for _, f := range got {
 		if f.File != "idl/verify-perms.txt" {
@@ -103,11 +106,13 @@ func TestVerifyPermsIgnoreAndNoPermGateway(t *testing.T) {
 	ignoredGo := strings.Replace(verifyGoRisk, `{"/v1/risk/listTurnoverAudits"},`, `{"/v1/risk/listTurnoverAudits"}, //devkit:lint-ignore verify-perms —— 测试`, 1)
 	root, idl := verifyPermsFixture(t, "", ignoredGo)
 	writeFile(t, filepath.Join(idl, "verify-perms.txt"), "")
-	if got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt"); len(got) != 0 {
+	idlFiles, _ := serviceIDL(idl, "ser-x-api", true)
+	if got := checkVerifyPerms(root, idl, "ser-x-api", "verify-perms.txt", idlFiles); len(got) != 0 {
 		t.Fatalf("lint-ignore: %v", got)
 	}
 	// 没有 @perm 的网关（玩家网关）：不读登记表，不报
-	if got := checkVerifyPerms(root, idl, "ser-api", "missing.txt"); len(got) != 0 {
+	noPermFiles, _ := serviceIDL(idl, "ser-api", true)
+	if got := checkVerifyPerms(root, idl, "ser-api", "missing.txt", noPermFiles); len(got) != 0 {
 		t.Fatalf("gateway without @perm: %v", got)
 	}
 }

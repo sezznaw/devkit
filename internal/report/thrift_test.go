@@ -87,3 +87,27 @@ diff --git a/ser-x-api/member.thrift b/ser-x-api/member.thrift
 		t.Errorf("flags (only Register's @public): %+v", ch.Flags)
 	}
 }
+
+func TestParseThriftDiffMultilineAndTrailingComment(t *testing.T) {
+	diff := `diff --git a/ser-studio/ser-studio.thrift b/ser-studio/ser-studio.thrift
+--- a/ser-studio/ser-studio.thrift
++++ b/ser-studio/ser-studio.thrift
+@@ -1,0 +2,9 @@
++service SerStudioService { // devkit:lint-ignore upload-method
++    // 创建项目
++    // @perm studio.project.manage
++    CreateProjectResp CreateProject(
++        1: CreateProjectReq req,
++    ) (
++        api.post = "/v1/studio/createProject"
++    )
++}
+`
+	ch := parseThriftDiff(diff, nil)
+	if len(ch.Methods) != 1 || ch.Methods[0].Service != "SerStudioService" || ch.Methods[0].Name != "CreateProject" || ch.Methods[0].Route != "/v1/studio/createProject" {
+		t.Fatalf("multiline method: %+v", ch.Methods)
+	}
+	if len(ch.Flags) != 1 || ch.Flags[0].Name != "@perm studio.project.manage" {
+		t.Fatalf("flags: %+v", ch.Flags)
+	}
+}
