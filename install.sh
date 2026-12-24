@@ -144,5 +144,5 @@ fi
 
 "$INSTALL_DIR/devkit" version
 echo
-echo "next: cd into your project directory and run:  devkit ngs <service>"
-echo "      (the first run creates devkit.yaml for you to fill in; missing Go, kitex and thriftgo are installed automatically)"
+echo "next: cd into your project directory and run:  devkit ngs <service>   (an RPC service; devkit nas <service> for an HTTP API)"
+echo "      (nothing has to be configured; missing Go and the code generators are installed automatically)"
