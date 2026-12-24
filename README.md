@@ -478,9 +478,12 @@ modified locally, not overwritten; merge the .new copy by hand or rerun with --f
 ```
 
 Services are the subdirectories created by devkit; `idl/` and `kit-common/` are
-never touched. A service that fails does not stop the others. With `--force`
-in the project directory devkit first lists the modified files it is about to
-overwrite and asks for confirmation (`--yes` skips the question).
+never touched. A service that fails does not stop the others. When the last
+step fails, the one that brings `go.mod` to the team's versions (no network, a
+login that expired), the files are at the new version already: `--check` says
+that the update did not finish, and the next `devkit update` repeats the step.
+With `--force` in the project directory devkit first lists the modified files
+it is about to overwrite and asks for confirmation (`--yes` skips the question).
 
 ### Learning what an update brought
 

@@ -75,6 +75,9 @@ the installed version against.
   their `conf/*.yaml`).
 * `deps` are other components installed first (latest version).
 * Hooks run with `sh -c` in the service directory and may use template variables.
+  A `post_update` hook that fails is noted in the service's manifest
+  (`pendingHook`) and the next `devkit update` runs it again, also when the
+  version is current by then, so write it so that it can run twice.
 * `changelog` has one entry per version: `changes` says what is different,
   `action` what the developer may want to do by hand (multi-line strings are
   printed as an indented block, so include the exact snippet). `devkit update`

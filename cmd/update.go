@@ -82,41 +82,30 @@ you are told to run devkit self-update first.`,
 			if !single {
 				fmt.Println(ui.Stdout.Heading("== " + name))
 			}
-			// The framework's files are read-only in the editor (devkit lock);
-			// make them writable before they are rewritten, lock again at the end.
-			if _, err := lock.Unlock(root); err != nil {
-				fmt.Printf("   %s %v\n", ui.Stdout.Failure("error:"), err)
+			res, err := updateService(cmd, root, args, vars)
+			for _, f := range res.skipped {
+				merged = append(merged, filepath.Join(name, f))
 			}
-			in, err := newInstallerAt(root, updateFlags.force, updateFlags.skipHooks)
-			if err == nil {
-				var changed bool
-				changed, err = updateOne(cmd, in, args, vars)
-				if changed {
-					updated++
-				} else if err == nil {
-					current++
-				}
-				for _, f := range in.LastSkipped {
-					merged = append(merged, filepath.Join(name, f))
-				}
-				notes = mergeNotes(notes, in.LastNotes)
-			}
-			if err != nil {
-				if single {
-					return err
-				}
+			notes = mergeNotes(notes, res.notes)
+			switch {
+			case err != nil && single:
+				printNotes(notes)
+				return err
+			case err != nil:
 				// One broken service must not stop the others.
 				fmt.Printf("   %s %v\n", ui.Stdout.Failure("error:"), err)
 				failed = append(failed, name)
+			case res.changed:
+				updated++
+			default:
+				current++
 			}
 		}
 		// Whatever the scope, the project's kit-common/ and go.work follow the team.
 		syncAfterUpdate(cmd, roots, single)
-		lockCommonQuietly(projectOf(roots, single), func(format string, args ...any) { fmt.Printf("   "+format+"\n", args...) })
+		lockCommonQuietly(projectOf(roots, single), indentf)
 		for _, root := range roots {
-			logf := func(format string, args ...any) { fmt.Printf("   "+format+"\n", args...) }
-			installHooksQuietly(root, logf)
-			lockQuietly(root, logf)
+			installHooksQuietly(root, indentf)
 		}
 		if single {
 			printNotes(notes)
@@ -142,6 +131,33 @@ you are told to run devkit self-update first.`,
 		return nil
 	},
 }
+
+// serviceUpdate is what updating one service came to.
+type serviceUpdate struct {
+	changed bool
+	skipped []string
+	notes   []registry.ChangeEntry
+}
+
+// updateService updates the service at root. The framework's files are
+// read-only in the editor (devkit lock): they are writable for as long as this
+// takes and locked again however it ends, so that an update that fails does
+// not leave them open to a hand edit.
+func updateService(cmd *cobra.Command, root string, names []string, vars map[string]string) (serviceUpdate, error) {
+	if _, err := lock.Unlock(root); err != nil {
+		fmt.Printf("   %s %v\n", ui.Stdout.Failure("error:"), err)
+	}
+	defer lockQuietly(root, indentf)
+	in, err := newInstallerAt(root, updateFlags.force, updateFlags.skipHooks)
+	if err != nil {
+		return serviceUpdate{}, err
+	}
+	changed, err := updateOne(cmd, in, names, vars)
+	return serviceUpdate{changed: changed, skipped: in.LastSkipped, notes: in.LastNotes}, err
+}
+
+// indentf prints a line that belongs under the heading of a service.
+func indentf(format string, args ...any) { fmt.Printf("   "+format+"\n", args...) }
 
 // mergeNotes adds entries not seen yet (several services usually move through
 // the same versions; the notes are printed once).
@@ -375,9 +391,12 @@ func printStatus(cmd *cobra.Command, roots []string, single bool) error {
 			}
 			latestCell := ui.C(c.Version+" (up to date)", st.Green)
 			installed := ui.C(c.Version, nil)
-			if l := latest[name]; l != "" {
+			switch l := latest[name]; {
+			case l != "":
 				latestCell = ui.C(l, st.Attention)
 				installed = ui.C(c.Version, st.Yellow)
+			case c.PendingHook != "":
+				latestCell = ui.C(c.Version+" (last update did not finish; run `devkit update`)", st.Attention)
 			}
 			if _, seen := team[name]; !seen {
 				team[name] = ""

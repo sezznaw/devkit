@@ -142,7 +142,11 @@ func (in *Installer) Update(ctx context.Context, opts Options) (bool, error) {
 		return false, err
 	}
 	if target == old.Version && !in.Force {
-		return false, nil
+		if old.PendingHook == "" || in.SkipHooks {
+			return false, nil
+		}
+		in.Log("%s %s: its %s hooks did not finish last time, running them again", name, old.Version, old.PendingHook)
+		return true, in.finishHooks(old, func() error { return in.RunHooks(ctx, name, old.PendingHook) })
 	}
 	for _, dep := range comp.Deps {
 		if err := in.install(ctx, idx, Options{Name: dep}, map[string]bool{name: true}, false); err != nil {
@@ -164,12 +168,14 @@ func (in *Installer) Update(ctx context.Context, opts Options) (bool, error) {
 	}
 
 	in.Log("updating %s %s -> %s", name, old.Version, comp.Version)
-	from := old.Version
-	if err := in.apply(comp, dir, vars, old, comp.Hooks.PostUpdate, "post_update"); err != nil {
-		return false, err
+	err = in.apply(comp, dir, vars, old, comp.Hooks.PostUpdate, "post_update")
+	if in.Manifest.Components[name] != old {
+		// The files are the new version's, also when a hook failed after them:
+		// the notes belong to this run, the next one no longer knows where it
+		// came from.
+		in.LastNotes = comp.ChangesBetween(old.Version, comp.Version)
 	}
-	in.LastNotes = comp.ChangesBetween(from, comp.Version)
-	return true, nil
+	return err == nil, err
 }
 
 // Remove deletes a component's unmodified files and drops it from the manifest.
@@ -251,13 +257,21 @@ func (in *Installer) apply(comp *registry.Component, dir string, userVars map[st
 		return err
 	}
 
-	in.Manifest.Components[comp.Name] = &manifest.Installed{
+	inst := &manifest.Installed{
 		Version:     comp.Version,
 		InstalledAt: time.Now().UTC(),
 		Vars:        userVarsOnly(comp, vars),
 		Deps:        comp.Deps,
 		Files:       hashes,
 	}
+	switch {
+	case len(hooks) == 0:
+	case !in.SkipHooks:
+		inst.PendingHook = hookName
+	case old != nil:
+		inst.PendingHook = old.PendingHook // skipped this time, not done
+	}
+	in.Manifest.Components[comp.Name] = inst
 	if err := in.Manifest.Save(); err != nil {
 		return err
 	}
@@ -268,7 +282,7 @@ func (in *Installer) apply(comp *registry.Component, dir string, userVars map[st
 			return err
 		}
 		in.Log("running %s hooks", hookName)
-		if err := in.runHooks(cmds); err != nil {
+		if err := in.finishHooks(inst, func() error { return in.runHooks(cmds) }); err != nil {
 			return err
 		}
 	}
@@ -277,6 +291,17 @@ func (in *Installer) apply(comp *registry.Component, dir string, userVars map[st
 			len(res.Skipped), NewSuffix, BackupSuffix)
 	}
 	return nil
+}
+
+// finishHooks runs the hooks inst still has to run and, when they succeed,
+// takes the note of it out of the manifest. When they fail the note stays:
+// `devkit update` runs them again, although the version is current by then.
+func (in *Installer) finishHooks(inst *manifest.Installed, run func() error) error {
+	if err := run(); err != nil {
+		return fmt.Errorf("%w\nthe files are at version %s, but the step above did not finish: fix what its output says, then run devkit update again, which repeats it", err, inst.Version)
+	}
+	inst.PendingHook = ""
+	return in.Manifest.Save()
 }
 
 // RunHooks executes a component's hooks of the given kind ("post_install" or

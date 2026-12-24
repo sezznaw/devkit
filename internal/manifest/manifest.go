@@ -40,6 +40,13 @@ type Installed struct {
 	Deps []string          `json:"deps,omitempty"`
 	// Files maps project-relative path (slash separated) to "sha256:<hex>".
 	Files map[string]string `json:"files"`
+	// PendingHook is the kind of the hooks ("post_update") that did not run to
+	// their end after the files of Version were written. It is saved with the
+	// new version and cleared when they succeed: they are what moves go.mod to
+	// the team's versions, so a service whose hook failed is not up to date,
+	// whatever Version says. The kind and not the commands: this file is
+	// committed, and what runs comes from the template.
+	PendingHook string `json:"pendingHook,omitempty"`
 }
 
 // FilePath returns the manifest location for a project root.

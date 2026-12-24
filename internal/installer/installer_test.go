@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,5 +246,99 @@ func TestOnceFilesAreCreatedButNotManaged(t *testing.T) {
 	}
 	if f.read("cmd/main.go") != "<missing>" {
 		t.Error("remove must delete tracked files")
+	}
+}
+
+// setPostUpdate gives the published version of a component post_update hooks.
+func (f *fixture) setPostUpdate(name string, hooks ...string) {
+	f.t.Helper()
+	p := filepath.Join(f.registry, "components", name, "component.json")
+	var comp registry.Component
+	b, err := os.ReadFile(p)
+	if err == nil {
+		err = json.Unmarshal(b, &comp)
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	comp.Hooks.PostUpdate = hooks
+	comp.Changelog = []registry.ChangeEntry{{Version: comp.Version, Changes: []string{"something"}}}
+	b, _ = json.Marshal(comp)
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The post_update hook is what moves go.mod to the team's versions. When it
+// fails (no network, a login that expired), the files are at the new version
+// already; the next update has to run it again instead of answering "up to
+// date" over a go.mod that stayed behind.
+func TestUpdateRunsAHookThatFailedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"Makefile": "v1\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	f.publish("svc", "0.2.0", nil, nil, map[string]string{"Makefile": "v2\n"})
+	f.setPostUpdate("svc", `test -f network && echo ran >> hook.log`)
+	update := func(skipHooks bool) (*Installer, bool, error) {
+		in := f.installer(false)
+		in.SkipHooks, in.Output = skipHooks, io.Discard
+		changed, err := in.Update(context.Background(), Options{Name: "svc"})
+		return in, changed, err
+	}
+	pending := func() string {
+		m, err := manifest.Load(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := m.Components["svc"].Version; v != "0.2.0" {
+			t.Fatalf("version %s", v)
+		}
+		return m.Components["svc"].PendingHook
+	}
+
+	in, changed, err := update(false)
+	if err == nil || changed || !strings.Contains(err.Error(), "run devkit update again") {
+		t.Fatalf("the hook fails: changed=%v err=%v", changed, err)
+	}
+	if pending() != "post_update" || f.read("Makefile") != "v2\n" {
+		t.Fatalf("pending %q, Makefile %q", pending(), f.read("Makefile"))
+	}
+	if len(in.LastNotes) != 1 {
+		t.Errorf("the files changed, so what changed belongs to this run: %v", in.LastNotes)
+	}
+	// Still failing, and skipped on request: the note stays.
+	if _, _, err := update(false); err == nil || pending() != "post_update" {
+		t.Fatalf("second failure: err=%v pending=%q", err, pending())
+	}
+	if _, changed, err := update(true); err != nil || changed || pending() != "post_update" {
+		t.Fatalf("--skip-hooks: changed=%v err=%v pending=%q", changed, err, pending())
+	}
+	// The cause is gone.
+	f.write("network", "")
+	if _, changed, err := update(false); err != nil || !changed || f.read("hook.log") != "ran\n" || pending() != "" {
+		t.Fatalf("the third time it works: changed=%v err=%v log=%q pending=%q", changed, err, f.read("hook.log"), pending())
+	}
+	// And then it is up to date.
+	if _, changed, err := update(false); err != nil || changed || f.read("hook.log") != "ran\n" {
+		t.Fatalf("up to date: changed=%v err=%v log=%q", changed, err, f.read("hook.log"))
+	}
+}
+
+// --skip-hooks asked for on an update is a choice, not a failure.
+func TestSkippedHooksAreNotPending(t *testing.T) {
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"Makefile": "v1\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	f.publish("svc", "0.2.0", nil, nil, map[string]string{"Makefile": "v2\n"})
+	f.setPostUpdate("svc", "exit 1")
+	if _, err := f.installer(false).Update(context.Background(), Options{Name: "svc"}); err != nil { // the fixture skips hooks
+		t.Fatal(err)
+	}
+	if m, _ := manifest.Load(f.root); m.Components["svc"].PendingHook != "" {
+		t.Errorf("pending: %q", m.Components["svc"].PendingHook)
 	}
 }

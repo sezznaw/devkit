@@ -248,7 +248,7 @@ modified locally, not overwritten; merge the .new copy by hand or rerun with --f
   game/Makefile
 ```
 
-"服务"指由 devkit 创建的那些子目录，`idl/` 和 `kit-common/` 不会被碰。某个服务更新失败不会中断其他服务。在项目目录下使用 `--force` 时，devkit 会先列出即将被覆盖的、你改过的文件并要求确认（`--yes` 跳过询问）。
+"服务"指由 devkit 创建的那些子目录，`idl/` 和 `kit-common/` 不会被碰。某个服务更新失败不会中断其他服务。最后一步（把 `go.mod` 拉到团队版本）失败时（断网、登录过期），文件已经是新版本：`--check` 会说这次更新没有做完，下一次 `devkit update` 会重做这一步。在项目目录下使用 `--force` 时，devkit 会先列出即将被覆盖的、你改过的文件并要求确认（`--yes` 跳过询问）。
 
 ### 如何知道一次更新带来了什么
 

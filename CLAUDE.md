@@ -154,7 +154,11 @@ version, the vars given at install time (reused by `update`), its deps, and a
 `sha256` per written file. The hash is always of the *template output*, not of
 what is on disk. That is what lets `update` / `update --check` classify a file as
 Unchanged / Modified / Missing, and why a file skipped during update keeps
-showing as modified until the user merges it.
+showing as modified until the user merges it. `pendingHook` notes hooks that
+did not finish: it is saved together with the new version and cleared when they
+succeed, and an update whose version is current runs them again as long as it is
+there (until then a failed `go get` left `go.mod` behind for good, and every
+later update answered "up to date").
 
 **installer/apply.go:applyPlan** is the heart of the tool and the only place
 that writes into a project. It reconciles a new Plan against the previous
