@@ -45,20 +45,22 @@ in a local git repository `./idl`. The common library is always
 ```
 devkit ngs order
   project /Users/me/work/shop
-  module  github.com/sezznaw/order
+  module  shop/order
 
-[1/7] Checking tools (git, go, kitex, thriftgo) ✓ 20.3s
-        go 1.27 (installed now)
+[1/7] Checking tools (git, go, kitex, thriftgo) ✓ 13.4s
+        go 1.27.5 (installed now)
         kitex v0.16.3 (installed now)
         thriftgo 0.4.5 (installed now)
-[2/7] Preparing IDL repository ✓ 1.1s
-[3/7] Preparing common library checkout ✓ 0.9s
+[2/7] Preparing IDL repository ✓ 0s
+  ports   port 8100 (block 8100-8109), recorded in idl/ports.yaml: commit it with the IDL
+
+[3/7] Preparing common library (team version v0.83.1) ✓ 3.1s
 [4/7] Generating service from kitex-service ✓ 0s
 [5/7] Writing initial IDL ✓ 0s
-[6/7] Generating code and resolving dependencies ✓ 32.1s
-[7/7] Creating first commit ✓ 0.1s
+[6/7] Generating code and resolving dependencies ✓ 10.3s
+[7/7] Creating first commit ✓ 100ms
 
-✓ service order created at /Users/me/work/shop/order (54.6s)
+✓ service order created at /Users/me/work/shop/order (26.8s)
 ```
 
 ```sh
@@ -413,10 +415,11 @@ job token: IDL project → Settings → CI/CD → Job token permissions.
 
 ## Tools are installed for you
 
-`ngs` checks git, Go, `kitex` and `thriftgo` first. A missing Go is downloaded
-from go.dev into `~/.devkit/go`; missing generators are installed with
-`go install` at the versions the template pins. git is the only thing devkit
-does not install (macOS: `xcode-select --install`).
+`ngs` checks git, Go, `kitex` and `thriftgo` first (`nas` also `hz`). A missing Go is
+downloaded from go.dev into `~/.devkit/go`; missing generators are installed with
+`go install` at the versions the template pins, and the plugins the generators call
+come with the new service's own `make tools`, which runs when it is created. git is
+the only thing devkit does not install (macOS: `xcode-select --install`).
 
 Whatever was installed is put on PATH for new shells: devkit writes the
 directories to `~/.devkit/env` (one guarded `export PATH=...` per directory, so

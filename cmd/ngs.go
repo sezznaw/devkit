@@ -56,9 +56,13 @@ var ngsCmd = &cobra.Command{
 	Short:   "Create a new Kitex gRPC service in the current project directory (ngs = new gRPC service)",
 	Long: `ngs sets up everything a new service needs:
 
-  1. clones (or updates) the project's IDL repository into ./idl
-  2. clones the common library into ./kit-common (for reading and local changes)
-  3. generates ./<service> from the kitex-service component
+  1. prepares ./idl, the project's IDL repository: a clone of idl_repo, or a
+     local git repository while none is set
+  2. checks the common library out into ./kit-common at the team's version;
+     it is read-only, "go to definition" lands there, and a change to the
+     library goes to the library's own repository
+  3. generates ./<service> from the kitex-service component, on the next free
+     port of the project's port table (idl/ports.yaml)
   4. writes the initial Thrift IDL into ./idl/<service>/
   5. runs the code generator and go mod tidy
   6. makes the first git commit

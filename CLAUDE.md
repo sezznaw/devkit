@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`devkit` is a Go CLI (cobra) whose job is one user flow: `curl install.sh | sh`,
-`cd` into the project directory, `devkit ngs <service>` produces a complete
-runnable Kitex (Thrift) service with all tools installed. It needs zero
+`devkit` is a Go CLI (cobra). Its first job is one user flow: `curl install.sh | sh`,
+`cd` into the project directory, `devkit ngs <service>` (or `devkit nas <service>` for an
+HTTP API service) produces a complete runnable service with all tools installed. It needs zero
 configuration; `devkit.yaml` in the project directory is optional. `devkit update` later upgrades the scaffolding. Templates
 live in a separate git repo, `devkit-registry` (sibling checkout at
 `../devkit-registry`), fetched from GitHub; shared runtime code is the Go
@@ -14,25 +14,37 @@ module `github.com/sezznaw/devkit-common` (GitHub repo `sezznaw/devkit-common`,
 sibling checkout at `../devkit-common` (renamed from `../common` on 2026-10-08, so the local directory name now matches the
 repo name).
 
-The visible command surface is deliberately tiny: `ngs`, `nas` (asked for by the
-owner on 2026-09-21: new API service, the Hertz twin of ngs), `update`,
-`self-update`, `doctor`, `version` (`config` and `completion` are hidden).
-The earlier package-manager commands (`init/add/list/remove`, `workspace`)
-were removed on 2026-09-19 at the user's request; do not reintroduce commands
-without being asked. Everything is GitHub-based
-(releases, registry, IDL/common clones); the original self-hosted-git design
-was dropped on 2026-09-19.
+Around that flow the CLI grew, one command at a time and each on request, into what a developer
+of a project uses every day. Do not add commands without being asked; the earlier package-manager
+commands (`init/add/list/remove`, `workspace`) were removed on 2026-09-19 at the user's request.
+
+| Command | Code | What to know |
+|---------|------|--------------|
+| `ngs`, `nas` | `cmd/ngs.go`, `cmd/nas.go` | one `runNew` with another template; see "ngs" below |
+| `update`, `self-update`, `doctor`, `version` | `cmd/`, `internal/installer`, `selfupdate`, `deps` | see Architecture |
+| `auth <gitlab-url>` | `cmd/auth.go`, `internal/hosts` | a GitLab token, asked for at the terminal, kept in `~/.devkit/hosts.yaml` (mode 600) and written to `~/.netrc` (git and go read it) with GOPRIVATE for the host |
+| `pull <project>` | `cmd/pull.go`, `internal/gitlab` | every repository of the project's GitLab group, cloned flat into `./<project>/`; then the directory is set up like after `ngs` (`devkit.yaml` from the `project:` block of the IDL repository's devkit.yaml, `go.work`, `kit-common/`, hook, lock, `make tools` once per template) |
+| `lint` | `cmd/lint.go`, `internal/lint` | the team's rules; `make lint`, the pre-push hook and CI run it. Project rules come from `<idl>/devkit.yaml` (`workspace.ProjectRules`). See "The list of lint rules" |
+| `hooks` | `cmd/hooks.go`, `internal/hooks` | the pre-push hook (`make lint && make test`), a script with a marker line; a hook written by hand is left alone. `ngs` and `update` install it |
+| `lock` | `cmd/lock.go`, `internal/lock` | framework files and generated code read-only (files only, never directories); a reminder, not a wall. `make gen` unlocks and locks again |
+| `ai` | `cmd/ai.go`, `internal/workspace/airules.go`, `aiskills.go`, `internal/skills` | see "AI pointer files"; the built-in skills are compiled into the binary |
+| `report` | `cmd/report.go`, `internal/report` | the facts of a piece of work from git and the build (repositories, files, what the IDL gained, lint and tests), as Markdown or `--json` |
+| `takeover`, `tunnel` | `cmd/takeover.go`, `cmd/tunnel.go`, `internal/takeover` | one ssh connection to the dev environment's node (account `takeover`, whose forced command is the hidden `takeover env`), forwards for every cluster address (services +1000, middleware +10000), the marker `<service>/.devkit/takeover.json` the service reads at start, the local instance registered in the Nacos group `DEV_TAKEOVER`. The routing itself is kit-common's `devroute`. Everything of the feature carries the word `[takeover]` in its comment |
+| `registry keygen/passwd/sign/verify` | `cmd/registry*.go`, `internal/registry/key.go` | see "Registry signing" |
+
+`config` and `completion` are hidden. The framework is GitHub-based (releases, the registry, the
+common library); the original self-hosted-git design was dropped on 2026-09-19. A project's own
+repositories may be on any git server: `idl_repo` takes any git URL, and `auth` / `pull` speak
+GitLab.
 
 The GitHub owner `sezznaw` is baked into go.mod, Makefile, goreleaser,
 install.sh, buildinfo and every import. It is the real owner, not a
 placeholder. `scripts/set-org.sh <owner>` exists only for someone forking the
 project; never change the owner piecemeal.
 
-State as of 2026-09-19: public on GitHub, releases `v0.1.0` and `v0.1.1`
-published, and the whole chain (curl installer, `ngs` against the live
-registry, `go get` of devkit-common through proxy.golang.org, `self-update`)
-was verified against the real GitHub. `v0.1.0` shipped with the git-identity
-bug below; `v0.1.1` is the first good release.
+The current version is what `git tag --sort=-creatordate | head -1` says (`v0.38.0` on
+2026-12-24). The first releases, `v0.1.0` and `v0.1.1`, date from 2026-09-19: `v0.1.0` shipped
+with the git-identity bug below, `v0.1.1` is the first good one.
 
 ## Commands
 
@@ -206,15 +218,27 @@ scp-style and ssh:// URLs, nested GitLab groups). The template wraps each CI
 file in an `{{if}}`; `render` drops templates that render empty, so only the
 wanted files are written, and `devkit update --force --set CI=gitlab` later
 removes the other one through the normal "no longer produced" rule. The
-GitLab pipeline has been validated as YAML and structurally, but has not run
-on a real GitLab yet. One machine, several
+GitLab pipeline runs for real in the projects (sportsbook's shared pipeline
+includes the generated `.gitlab-ci.yml` for its build and test stages and
+adds package and deploy). One machine, several
 projects, one global config: that is the reason this layer exists.
 
 **deps + ui.** `internal/deps.Ensure` is what makes "curl install, then ngs"
 work on a blank machine: it checks git (never installed, only hinted), Go
 (downloaded from go.dev into `~/.devkit/go` only when absent or < 1.21; newer
 toolchains required by go.mod are auto-fetched by Go itself), and
-kitex/thriftgo (`go install` at the versions the component's vars pin). It
+kitex/thriftgo, plus hz for `nas` (`go install` at the versions the component's
+vars pin). That list is not everything a template's `make gen` needs: the
+thriftgo plugins (`thrift-gen-validator` for an RPC service,
+`thrift-gen-http-swagger` for a gateway) are installed by the template's own
+`make tools`, which its `post_install` hook runs first (kitex-service 0.78.22 /
+hertz-service 0.70.23). Until then the two lists had drifted apart unnoticed:
+on a machine that never ran `make tools`, `ngs` failed in its sixth step and
+`nas` said "created" over a service that was never generated; every existing
+machine had the plugins, so only `../devkit-registry/scripts/e2e.sh`, which
+starts without any generator, showed it (2026-12-24). The fix went into the
+templates and not into a longer list here: what a template needs is the
+template's to say, as its versions already are. It
 prepends the tool dirs to the current process PATH so later hooks find them,
 writes `~/.devkit/env` (rustup-style, one guarded `export PATH` line per directory,
 including devkit's own directory when it is under `$HOME`) for future shells, and

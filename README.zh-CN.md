@@ -28,20 +28,22 @@ devkit ngs order
 ```
 devkit ngs order
   project /Users/me/work/shop
-  module  github.com/sezznaw/order
+  module  shop/order
 
-[1/7] Checking tools (git, go, kitex, thriftgo) ✓ 20.3s
-        go 1.27 (installed now)
+[1/7] Checking tools (git, go, kitex, thriftgo) ✓ 13.4s
+        go 1.27.5 (installed now)
         kitex v0.16.3 (installed now)
         thriftgo 0.4.5 (installed now)
-[2/7] Preparing IDL repository ✓ 1.1s
-[3/7] Preparing common library checkout ✓ 0.9s
+[2/7] Preparing IDL repository ✓ 0s
+  ports   port 8100 (block 8100-8109), recorded in idl/ports.yaml: commit it with the IDL
+
+[3/7] Preparing common library (team version v0.83.1) ✓ 3.1s
 [4/7] Generating service from kitex-service ✓ 0s
 [5/7] Writing initial IDL ✓ 0s
-[6/7] Generating code and resolving dependencies ✓ 32.1s
-[7/7] Creating first commit ✓ 0.1s
+[6/7] Generating code and resolving dependencies ✓ 10.3s
+[7/7] Creating first commit ✓ 100ms
 
-✓ service order created at /Users/me/work/shop/order (54.6s)
+✓ service order created at /Users/me/work/shop/order (26.8s)
 ```
 
 ```sh
@@ -197,7 +199,7 @@ CI 按这个 IDL 提交构建，锁落后于检出或该提交还没推到服务
 
 ## 工具会自动装好
 
-`ngs` 第一步会检查 git、Go、`kitex` 和 `thriftgo`。没有 Go 就从 go.dev 下载到 `~/.devkit/go`；缺生成器就按模板锁定的版本 `go install`。只有 git 不会代装（macOS 执行 `xcode-select --install`）。
+`ngs` 第一步会检查 git、Go、`kitex` 和 `thriftgo`（`nas` 还有 `hz`）。没有 Go 就从 go.dev 下载到 `~/.devkit/go`；缺生成器就按模板锁定的版本 `go install`，生成器要调用的插件由新服务自己的 `make tools` 装，建服务时会跑一次。只有 git 不会代装（macOS 执行 `xcode-select --install`）。
 
 这次装的工具会自动进以后 shell 的 PATH：devkit 把目录写进 `~/.devkit/env`（每个目录一行带守卫的 `export PATH=...`，source 两次也不会重复），并让你的 shell 配置文件 source 这个文件，只加一次，支持 zsh 和 bash。用别的 shell 就自己加：
 

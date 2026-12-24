@@ -14,9 +14,13 @@ var nasCmd = &cobra.Command{
 	Long: `nas is ngs for an API service: the HTTP front of the RPC services of a project.
 It sets up everything the new service needs:
 
-  1. clones (or updates) the project's IDL repository into ./idl
-  2. clones the common library into ./kit-common (for reading and local changes)
-  3. generates ./<service> from the hertz-service component
+  1. prepares ./idl, the project's IDL repository: a clone of idl_repo, or a
+     local git repository while none is set
+  2. checks the common library out into ./kit-common at the team's version;
+     it is read-only, "go to definition" lands there, and a change to the
+     library goes to the library's own repository
+  3. generates ./<service> from the hertz-service component (the first API
+     service of a project gets port 8080)
   4. writes the initial Thrift IDL, with the route annotations of Hertz, into
      ./idl/<service>/
   5. runs the code generators (hz for the routes, kitex for the RPC services
