@@ -34,6 +34,62 @@ func TestFindAndLoadConfig(t *testing.T) {
 	}
 }
 
+// The IDL repository keeps the project's rules in a devkit.yaml of its own; the
+// project directory is the one around it.
+func TestFindSkipsTheIDLRepository(t *testing.T) {
+	write := func(path, text string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Dir(path)
+	}
+	project := write(filepath.Join(t.TempDir(), "shop", ConfigFile), "module_prefix: shop\n")
+	service := write(filepath.Join(project, "order", "go.mod"), "")
+	below := write(filepath.Join(project, IDLDir, "order", "order.thrift"), "")
+	idl := filepath.Dir(below)
+	alone := write(filepath.Join(t.TempDir(), "shop-idl", ConfigFile), "project:\n  module_prefix: shop\n")
+	fresh := write(filepath.Join(t.TempDir(), "new", ConfigFile), "module_prefix: \"\"\nidl_repo: \"\"\n")
+
+	for _, rules := range []string{
+		"", // a local idl/ has no devkit.yaml
+		"lint:\n  vendor_service: ser-vendor\n",
+		"project:\n  module_prefix: shop\n",
+		"# nothing switched on yet\n",
+		"lint: [broken\n",
+	} {
+		wantIDL := ""
+		if rules != "" {
+			write(filepath.Join(idl, RulesFile), rules)
+			wantIDL = idl
+		}
+		for _, c := range []struct{ in, project, idl string }{
+			{project, project, ""},
+			{service, project, ""},
+			{idl, project, wantIDL},
+			{below, project, wantIDL},
+		} {
+			if got := Find(c.in); got != c.project {
+				t.Errorf("rules %q: Find(%s) = %q, want %q", rules, c.in, got, c.project)
+			}
+			if got := FindIDL(c.in); got != c.idl {
+				t.Errorf("rules %q: FindIDL(%s) = %q, want %q", rules, c.in, got, c.idl)
+			}
+		}
+	}
+	// Checked out on its own there is no project around it; a project that has
+	// no idl/ yet is still a project.
+	if Find(alone) != "" || FindIDL(alone) != alone {
+		t.Errorf("an IDL repository on its own: project %q, idl %q", Find(alone), FindIDL(alone))
+	}
+	if Find(fresh) != fresh || FindIDL(fresh) != "" {
+		t.Errorf("a project without idl/: project %q, idl %q", Find(fresh), FindIDL(fresh))
+	}
+}
+
 func TestWriteTemplateIsLoadableAndPrefilled(t *testing.T) {
 	dir := t.TempDir()
 	if err := WriteTemplate(dir, &Config{IdlRepo: "sezznaw/shop-idl", CommonRepo: "someone/fork"}); err != nil {

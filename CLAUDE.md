@@ -209,7 +209,12 @@ to keep the directory for a look.
 the per-project settings (module_prefix, idl_repo, component, go_private,
 vars) and is edited by hand; there is no command for it. ngs
 resolves the directory as `--workspace` > nearest `devkit.yaml` above cwd >
-global `workspace_dir` > cwd, and refuses to run from inside a service. Every
+global `workspace_dir` > cwd, and refuses to run from inside a service. The IDL
+repository's rules file is a `devkit.yaml` too: `workspace.Find` is the only
+place that says which directory is the project (it goes on past an IDL
+repository to the project around it, `workspace.FindIDL` names the repository),
+so every command means the same directory, also when it is started in `idl/`;
+there `lint` used to crash and `ngs` would have created the service. Every
 setting has a default: `module_prefix` -> `workspace.DefaultModulePrefix`
 (the sanitised directory name, not the bare service name, so a service called
 `log` does not shadow the standard library), `idl_repo` -> a local `idl/`
@@ -419,9 +424,9 @@ a registry that changes while the question stands is not signed. Never run
 take throwaway ones.
 
 `sign` / `verify` run from the project directory (`<project>/idl`) or from inside
-the IDL repository (its rules file is also a devkit.yaml, so `workspace.Find`
-stops there: `cmd/registry.go:registryIDLDir` tells the two apart by the `idl/`
-subdirectory, then by the `lint:` section). `verify` refuses a directory without
+the IDL repository (`cmd/registry.go:registryIDLDir`, on `workspace.FindIDL`:
+an IDL repository is the `idl/` of a project, or a directory without an `idl/`
+whose devkit.yaml has a `lint:` or `project:` section). `verify` refuses a directory without
 a rules file; the lint rule still passes there (nothing registered). v0.36.1
 fixed both: before it, `verify` inside `idl/` looked at `idl/idl` and printed
 "signed and unchanged" for a directory that does not exist.

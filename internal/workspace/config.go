@@ -44,23 +44,79 @@ type Config struct {
 	TakeoverSSH string `yaml:"takeover_ssh,omitempty"`
 }
 
-// Find walks up from dir looking for devkit.yaml and returns the directory
-// containing it, or "" if none is found.
+// IDLDir is the directory of a project that holds the checkout of its IDL
+// repository.
+const IDLDir = "idl"
+
+// Find returns the project directory dir is in: the nearest directory, dir or
+// one above it, whose devkit.yaml holds a project's settings, "" when there is
+// none. The IDL repository keeps the project's rules in a file of the same
+// name (RulesFile). It is not the project: from inside it the search goes on
+// to the project around it. Before that, a command started in idl/ took the
+// IDL repository for the project: lint crashed there, ngs would have created
+// the service in it.
 func Find(dir string) string {
+	project, _ := find(dir)
+	return project
+}
+
+// FindIDL returns the IDL repository dir is in, "" when it is in none.
+func FindIDL(dir string) string {
+	_, idl := find(dir)
+	return idl
+}
+
+// find walks up from dir to the project's devkit.yaml; idl is the IDL
+// repository it came through on the way.
+func find(dir string) (project, idl string) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, ConfigFile)); err == nil {
-			return dir
+		if exists(filepath.Join(dir, ConfigFile)) {
+			if !isIDLRepo(dir) {
+				return dir, idl
+			}
+			if idl == "" {
+				idl = dir
+			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return ""
+			return "", idl
 		}
 		dir = parent
 	}
+}
+
+// isIDLRepo tells the IDL repository from a project directory; dir has a
+// devkit.yaml. A project has its IDL checkout below it. The IDL repository is
+// the idl/ of a project, or, checked out on its own, the one whose devkit.yaml
+// has the sections of the rules file, which a project's never has.
+func isIDLRepo(dir string) bool {
+	if exists(filepath.Join(dir, IDLDir)) {
+		return false
+	}
+	if filepath.Base(dir) == IDLDir && exists(filepath.Join(filepath.Dir(dir), ConfigFile)) {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(dir, RulesFile))
+	if err != nil {
+		return false
+	}
+	var top map[string]any
+	if yaml.Unmarshal(data, &top) != nil {
+		return false // whoever loads the file says what is wrong with it
+	}
+	_, lint := top["lint"]
+	_, project := top["project"]
+	return lint || project
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // LoadConfig reads <dir>/devkit.yaml. A missing file yields an empty config.

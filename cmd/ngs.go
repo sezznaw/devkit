@@ -109,6 +109,9 @@ func runNew(ctx context.Context, kind serviceKind, name string) error {
 	if wsDir, err = expandPath(wsDir); err != nil {
 		return err
 	}
+	if idl := workspace.FindIDL(wsDir); idl != "" {
+		return fmt.Errorf("%s is an IDL repository, not a project directory; run %s in the directory the services are in", idl, kind.command)
+	}
 	ws, err := workspace.LoadConfig(wsDir)
 	if err != nil {
 		return err

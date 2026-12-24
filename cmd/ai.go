@@ -43,6 +43,9 @@ A tool not listed reads the guide when told to: "先读 idl/AGENTS.md".`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir := workspace.Find(".")
 		if dir == "" {
+			if idl := workspace.FindIDL("."); idl != "" {
+				return fmt.Errorf("%s is the IDL repository: the guide itself is here, and the files that point at it belong in the project directory; run devkit ai there", idl)
+			}
 			var err error
 			if dir, err = os.Getwd(); err != nil {
 				return err

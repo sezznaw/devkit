@@ -8,7 +8,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sezznaw/devkit/internal/lint"
-	"github.com/sezznaw/devkit/internal/project"
 	"github.com/sezznaw/devkit/internal/workspace"
 )
 
@@ -50,61 +49,9 @@ Exit status 1 when there are findings, so CI stops.`,
 			}
 			return nil
 		}
-		var roots []string
-		if root, err := project.FindRoot("."); err == nil {
-			roots = []string{root}
-		} else if dir := workspace.Find("."); dir != "" {
-			if roots, err = project.Services(dir); err != nil {
-				return err
-			}
-		} else {
-			return fmt.Errorf("run devkit lint inside a service or in the project directory")
-		}
-		projectDir := workspace.Find(roots[0])
-		idlDir := lintFlags.idl
-		if idlDir == "" && projectDir != "" {
-			idlDir = filepath.Join(projectDir, "idl")
-		}
-		if idlDir != "" {
-			if st, err := os.Stat(idlDir); err != nil || !st.IsDir() {
-				fmt.Fprintf(os.Stderr, "lint: IDL directory %s not found; the IDL rules are skipped (pass --idl)\n", idlDir)
-				idlDir = ""
-			}
-		}
-		// Project rules live in the IDL repository (idl/devkit.yaml), so the
-		// laptop and CI read the same file.
-		var rules workspace.ProjectRules
-		if idlDir != "" {
-			r, err := workspace.LoadProjectRules(idlDir)
-			if err != nil {
-				return err
-			}
-			rules = r
-		}
-		total := 0
-		for i, root := range roots {
-			pd := ""
-			if i == 0 {
-				pd = projectDir // the kit-common/ checkout is checked once per run
-			}
-			lib := "" // with model_owners each service answers for its own tables, without it the first one for all
-			if projectDir != "" && (i == 0 || len(rules.Lint.ModelOwners) > 0) {
-				lib = filepath.Join(projectDir, "lib")
-			}
-			findings, err := lint.Run(lint.Options{Root: root, IDLDir: idlDir, ProjectDir: pd, LibDir: lib,
-				VendorService: rules.Lint.VendorService, ReportService: rules.Lint.ReportService, MoneyWords: rules.Lint.MoneyWords, ErrorsFile: rules.Lint.ErrorsFile, ErrorsDir: rules.Lint.ErrorsDir, ErrorRanges: rules.Lint.ErrorRanges, HandlerMethods: rules.Lint.HandlerMethods, PlayerGateways: rules.Lint.PlayerGateways, RedisKeysFile: rules.Lint.RedisKeys, EventProducers: rules.Lint.EventProducers, ModelOwners: rules.Lint.ModelOwners, ModelOwnerExceptions: rules.Lint.ModelOwnerExceptions, VerifyPermsFile: rules.Lint.VerifyPerms, Disable: rules.Lint.Disable})
-			if err != nil {
-				return err
-			}
-			for _, f := range findings {
-				rel := f.File
-				if len(roots) > 1 {
-					rel = filepath.Join(filepath.Base(root), f.File)
-				}
-				f.File = rel
-				fmt.Fprintln(os.Stdout, f.String())
-			}
-			total += len(findings)
+		total, err := runLint()
+		if err != nil {
+			return err
 		}
 		if total > 0 {
 			fmt.Fprintf(os.Stderr, "\n%d finding(s). Each line says what to do instead; idl/AGENTS.md has the reasons.\n", total)
@@ -113,6 +60,58 @@ Exit status 1 when there are findings, so CI stops.`,
 		fmt.Fprintln(os.Stderr, "lint: no findings")
 		return nil
 	},
+}
+
+// runLint checks the service the command runs in, or every service of the
+// project, prints the findings and returns how many there are.
+func runLint() (int, error) {
+	roots, _, err := updateScope()
+	if err != nil {
+		return 0, err
+	}
+	projectDir := workspace.Find(roots[0])
+	idlDir := lintFlags.idl
+	if idlDir == "" && projectDir != "" {
+		idlDir = filepath.Join(projectDir, workspace.IDLDir)
+	}
+	if idlDir != "" {
+		if st, err := os.Stat(idlDir); err != nil || !st.IsDir() {
+			fmt.Fprintf(os.Stderr, "lint: IDL directory %s not found; the IDL rules are skipped (pass --idl)\n", idlDir)
+			idlDir = ""
+		}
+	}
+	// Project rules live in the IDL repository (idl/devkit.yaml), so the
+	// laptop and CI read the same file.
+	var rules workspace.ProjectRules
+	if idlDir != "" {
+		if rules, err = workspace.LoadProjectRules(idlDir); err != nil {
+			return 0, err
+		}
+	}
+	total := 0
+	for i, root := range roots {
+		pd := ""
+		if i == 0 {
+			pd = projectDir // the kit-common/ checkout is checked once per run
+		}
+		lib := "" // with model_owners each service answers for its own tables, without it the first one for all
+		if projectDir != "" && (i == 0 || len(rules.Lint.ModelOwners) > 0) {
+			lib = filepath.Join(projectDir, "lib")
+		}
+		findings, err := lint.Run(lint.Options{Root: root, IDLDir: idlDir, ProjectDir: pd, LibDir: lib,
+			VendorService: rules.Lint.VendorService, ReportService: rules.Lint.ReportService, MoneyWords: rules.Lint.MoneyWords, ErrorsFile: rules.Lint.ErrorsFile, ErrorsDir: rules.Lint.ErrorsDir, ErrorRanges: rules.Lint.ErrorRanges, HandlerMethods: rules.Lint.HandlerMethods, PlayerGateways: rules.Lint.PlayerGateways, RedisKeysFile: rules.Lint.RedisKeys, EventProducers: rules.Lint.EventProducers, ModelOwners: rules.Lint.ModelOwners, ModelOwnerExceptions: rules.Lint.ModelOwnerExceptions, VerifyPermsFile: rules.Lint.VerifyPerms, Disable: rules.Lint.Disable})
+		if err != nil {
+			return total, err
+		}
+		for _, f := range findings {
+			if len(roots) > 1 {
+				f.File = filepath.Join(filepath.Base(root), f.File)
+			}
+			fmt.Fprintln(os.Stdout, f.String())
+		}
+		total += len(findings)
+	}
+	return total, nil
 }
 
 var lintFlags struct {
