@@ -3,7 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"github.com/sezznaw/devkit/internal/manifest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +15,7 @@ import (
 	"github.com/sezznaw/devkit/internal/config"
 	"github.com/sezznaw/devkit/internal/gitlab"
 	"github.com/sezznaw/devkit/internal/hosts"
+	"github.com/sezznaw/devkit/internal/manifest"
 	"github.com/sezznaw/devkit/internal/project"
 	"github.com/sezznaw/devkit/internal/ui"
 	"github.com/sezznaw/devkit/internal/workspace"
@@ -81,16 +82,7 @@ Run it again any time: new repositories are cloned, the others fast-forward
 		if group == "" {
 			group = name
 		}
-		dir := pullFlags.dir
-		if dir == "" {
-			cwd, _ := os.Getwd()
-			if filepath.Base(cwd) == name {
-				dir = cwd
-			} else {
-				dir = filepath.Join(cwd, name)
-			}
-		}
-		dir, _ = filepath.Abs(dir)
+		dir := resolvePullDir(name, pullFlags.dir, saved, known)
 
 		gl := gitlab.New(host, h.Token)
 		projects, err := gl.GroupProjects(ctx, group)
@@ -100,12 +92,20 @@ Run it again any time: new repositories are cloned, the others fast-forward
 		if len(projects) == 0 {
 			return fmt.Errorf("no repository under group %q on %s that this token can see", group, host)
 		}
+		sort.Slice(projects, func(i, j int) bool {
+			if projects[i].Path != projects[j].Path {
+				return projects[i].Path < projects[j].Path
+			}
+			return projects[i].PathWithNamespace < projects[j].PathWithNamespace
+		})
+		if err := checkPullProjects(group, projects); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 		fmt.Println(ui.Stdout.Heading(fmt.Sprintf("== %s: %d repositories under %s/%s -> %s", name, len(projects), host, group, dir)))
-		var cloned, updated, skipped, dirty []string
-		sort.Slice(projects, func(i, j int) bool { return projects[i].Path < projects[j].Path })
+		var cloned, updated, skipped, dirty, failed []string
 		for _, p := range projects {
 			if p.Archived {
 				skipped = append(skipped, p.Path+" (archived)")
@@ -119,17 +119,34 @@ Run it again any time: new repositories are cloned, the others fast-forward
 			switch state := repoState(target); state {
 			case "missing":
 				if out, err := run(ctx, dir, "git", "clone", "--quiet", p.HTTPURL, target); err != nil {
-					return fmt.Errorf("clone %s: %v\n%s", p.PathWithNamespace, err, out)
+					msg := strings.TrimSpace(out)
+					if msg == "" {
+						msg = err.Error()
+					}
+					failed = append(failed, fmt.Sprintf("%s: clone failed: %s", p.PathWithNamespace, msg))
+					continue
 				}
 				cloned = append(cloned, p.Path)
-			case "clean":
+			case "clean", "dirty":
+				origin, oerr := repoOrigin(ctx, target)
+				if oerr != nil || !sameRepoOrigin(origin, p.HTTPURL) {
+					have := origin
+					if oerr != nil {
+						have = oerr.Error()
+					}
+					failed = append(failed, fmt.Sprintf("%s: existing directory %s has origin %q, expected %q (%s)",
+						p.PathWithNamespace, target, have, p.HTTPURL, p.PathWithNamespace))
+					continue
+				}
+				if state == "dirty" {
+					dirty = append(dirty, p.Path+" (local changes, left alone)")
+					continue
+				}
 				if out, err := run(ctx, target, "git", "pull", "--ff-only", "--quiet"); err != nil {
 					dirty = append(dirty, p.Path+" (pull failed: "+strings.TrimSpace(out)+")")
 				} else {
 					updated = append(updated, p.Path)
 				}
-			case "dirty":
-				dirty = append(dirty, p.Path+" (local changes, left alone)")
 			default:
 				skipped = append(skipped, p.Path+" (exists, not a git checkout)")
 			}
@@ -143,6 +160,11 @@ Run it again any time: new repositories are cloned, the others fast-forward
 		report("updated:", updated)
 		report(ui.Stdout.Attention("left alone:"), dirty)
 		report("skipped:", skipped)
+		if len(failed) > 0 {
+			for _, f := range failed {
+				fmt.Printf("  %s %s\n", ui.Stdout.Failure("failed:"), f)
+			}
+		}
 
 		store.Projects[name] = hosts.Project{Host: host, Group: group, Dir: dir}
 		if err := store.Save(); err != nil {
@@ -186,11 +208,110 @@ Run it again any time: new repositories are cloned, the others fast-forward
 				}
 			}
 		}
+		if len(failed) > 0 {
+			return fmt.Errorf("pull %s completed with %d repository error(s):\n  %s", name, len(failed), strings.Join(failed, "\n  "))
+		}
 		fmt.Printf("\n%s %s is at %s\n", ui.Stdout.Success("✓"), name, dir)
 		fmt.Printf("  next: cd %s && devkit ai <your tool>   (writes the file your AI tool reads first; it points at %s)\n", dir, workspace.AIRulesSource)
 		fmt.Printf("        then read %s yourself once: it is the whole workflow\n", filepath.Join(dir, workspace.AIRulesSource))
 		return nil
 	},
+}
+
+func resolvePullDir(name, flagDir string, saved hosts.Project, known bool) string {
+	if flagDir != "" {
+		abs, _ := filepath.Abs(flagDir)
+		return abs
+	}
+	if known && saved.Dir != "" {
+		if st, err := os.Stat(saved.Dir); err == nil && st.IsDir() {
+			abs, _ := filepath.Abs(saved.Dir)
+			return abs
+		}
+	}
+	cwd, _ := os.Getwd()
+	if ws := workspace.Find(cwd); ws != "" && filepath.Base(ws) == name {
+		return ws
+	}
+	var dir string
+	if filepath.Base(cwd) == name {
+		dir = cwd
+	} else {
+		dir = filepath.Join(cwd, name)
+	}
+	abs, _ := filepath.Abs(dir)
+	return abs
+}
+
+func checkPullProjects(group string, projects []gitlab.Project) error {
+	byName := map[string]string{} // flat directory name -> first PathWithNamespace
+	for _, p := range projects {
+		if !filepath.IsLocal(p.Path) || strings.ContainsAny(p.Path, `/\`) {
+			return fmt.Errorf("repository %q has unsafe path %q", p.PathWithNamespace, p.Path)
+		}
+		if p.Archived {
+			continue
+		}
+		if prev, dup := byName[p.Path]; dup {
+			return fmt.Errorf("two repositories under group %q share the name %q (%s and %s): flat checkout into one directory would overwrite one of them",
+				group, p.Path, prev, p.PathWithNamespace)
+		}
+		byName[p.Path] = p.PathWithNamespace
+	}
+	return nil
+}
+
+func repoOrigin(ctx context.Context, dir string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func sameRepoOrigin(a, b string) bool {
+	na, nb := normalizeRepoURL(a), normalizeRepoURL(b)
+	return na != "" && na == nb
+}
+
+func normalizeRepoURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		if u.Scheme == "file" {
+			return normalizeLocalRepoPath(u.Path)
+		}
+		p := strings.Trim(u.Path, "/")
+		p = strings.TrimSuffix(p, ".git")
+		return strings.ToLower(u.Host) + "/" + p
+	}
+	// SCP-like SSH remote: git@gitlab.example.com:group/sub/repo.git
+	if at := strings.Index(raw, "@"); at >= 0 {
+		if colon := strings.Index(raw[at:], ":"); colon > 0 && !strings.Contains(raw[:at+colon], "/") {
+			host := strings.ToLower(raw[at+1 : at+colon])
+			p := strings.Trim(raw[at+colon+1:], "/")
+			p = strings.TrimSuffix(p, ".git")
+			return host + "/" + p
+		}
+	}
+	return normalizeLocalRepoPath(raw)
+}
+
+func normalizeLocalRepoPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return "file:" + strings.TrimSuffix(filepath.ToSlash(filepath.Clean(p)), ".git")
 }
 
 // toolsRoots picks one service per template component (kitex-service,
