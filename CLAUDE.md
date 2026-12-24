@@ -54,7 +54,13 @@ make test                  # go test ./...
 make lint                  # go vet ./...
 go test ./internal/installer/ -run TestUpdate   # single package / test
 gofmt -l .                 # CI-equivalent formatting check (no golangci-lint yet)
+make build && DEVKIT=$PWD/bin/devkit ../devkit-registry/scripts/e2e.sh   # the real ngs / nas with this build; CI's e2e job
 ```
+
+The unit tests run against fake registries and fake GitHub. The end-to-end run is the only
+place where `devkit ngs` and `devkit nas` really run: a temporary HOME without any generator,
+the released templates, two services taken through generation, build, lint, tests and their
+pipeline (about three minutes with warm Go caches; the script's header says what it checks).
 
 End-to-end against the local registry without touching your real
 `~/.devkit` or GitHub:
@@ -79,8 +85,12 @@ are a contract shared by three places:
   `Accept: application/octet-stream`).
 
 Release rules learned the hard way:
-- The release workflow does not run tests. Wait for the `ci` workflow to be
-  green on the commit before pushing a tag; `v0.1.0` was tagged on a red commit.
+- The release workflow runs `ci.yml` on the tagged commit first (its `ci` job
+  calls it) and builds the release only when that passes: tests, vet, the
+  vulnerability check and the end-to-end run. Until 2026-12-24 it ran nothing,
+  "wait for ci to be green before pushing a tag" was a rule to remember, and
+  `v0.1.0` was tagged on a red commit. A tag whose commit fails now produces no
+  release; still wait for `ci` on main before tagging, a tag is never moved.
 - Never move or re-push a release tag. Fix forward with the next patch version.
 - A release that changes `internal/skills/builtin` needs the templates'
   `DevkitVersion` raised to it in devkit-registry (devkit update/pull compare
@@ -89,7 +99,9 @@ Release rules learned the hard way:
 - Test `install.sh` against the live release after publishing (scratch
   `HOME` and `INSTALL_DIR`); fake-server tests did not catch the real API's
   JSON shape. The `releases/latest` redirect can lag a few seconds behind a
-  new release.
+  new release. `../devkit-registry/scripts/e2e.sh` without `DEVKIT` does exactly
+  that and goes on to create and build two services with the binary it
+  installed; the registry's CI runs it every day.
 
 ## Architecture
 

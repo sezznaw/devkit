@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs these jobs on the tagged commit before it builds anything.
+  workflow_call:
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -22,3 +24,28 @@ jobs:
       # Known vulnerabilities the CLI's code can reach (v0.38.0 raised x/net
       # and grpc, which nothing had flagged until a project looked).
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  # The real thing, with the binary of this commit: on a machine that has git
+  # and Go and none of the generators, create an RPC service and an API
+  # service from the released templates and take both through generation,
+  # build, lint, tests and their pipeline (the registry's scripts/e2e.sh says
+  # what is checked). The tests above run against fake registries; this is the
+  # only place where `devkit ngs` and `devkit nas` really run.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: devkit
+      - uses: actions/checkout@v4
+        with:
+          repository: sezznaw/devkit-registry
+          path: devkit-registry
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: devkit/go.sum
+      - run: make build
+        working-directory: devkit
+      - run: DEVKIT="$PWD/devkit/bin/devkit" devkit-registry/scripts/e2e.sh

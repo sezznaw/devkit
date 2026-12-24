@@ -5,7 +5,17 @@ on:
 permissions:
   contents: write
 jobs:
+  # A release is built only from a commit that passes ci.yml, run here on the
+  # tagged commit itself: tests, vet, the vulnerability check and the
+  # end-to-end run. "Wait for ci to be green before pushing a tag" was a rule
+  # somebody had to remember (v0.1.0 was tagged on a red commit). A tag on a
+  # commit that fails produces no release; the tag stays, never move it:
+  # fix forward and tag the next patch version.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   goreleaser:
+    needs: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
