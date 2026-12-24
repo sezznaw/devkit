@@ -435,3 +435,19 @@ where each lives was the owner's decision:
   CLI itself. The service templates' GitHub workflow had the same
   `go-version-file` and was changed with them.
 
+## The list of lint rules (`devkit lint --rules`)
+
+`internal/lint/rules.go:Rules` is the list of record: `devkit lint --rules`
+prints it, and its names are what goes after `//devkit:lint-ignore` and into
+`lint.disable`. A new rule gets its line there. `TestRulesListEveryFindingName`
+keeps the list and the code in step by reading the package's own source
+(go/ast): it takes the rule of every `Finding` literal, whether it is written
+as a string literal, as a constant of the package, or comes from the
+`goPatterns` table, and fails for a name that is not listed, for a listed name
+that no Finding carries, and for a Finding whose rule is written in a form it
+does not know (a function parameter, a second table), so that a new form
+cannot pass unseen. Until 2026-12-24 the test was a regular expression that
+only saw string literals between the braces of a Finding, while the newer
+rules are written as constants: `conf-yaml` (v0.36.2) was checked and
+documented but never listed, and nothing said so.
+

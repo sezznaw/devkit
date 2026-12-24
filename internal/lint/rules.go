@@ -8,7 +8,10 @@ type Rule struct {
 }
 
 // Rules is every rule, generic ones first, then the ones a project turns on
-// through idl/devkit.yaml. Keep it in step with the Finding{...} literals.
+// through idl/devkit.yaml. A new rule gets its line here:
+// TestRulesListEveryFindingName reads the rule names out of the package's
+// source and fails for one that is not listed, and for a line here that no
+// Finding carries.
 var Rules = []Rule{
 	{"no-direct-middleware", "no gorm.Open / redis.NewClient / Kafka, HTTP, S3 clients / NewTicker by hand, and no Kitex server.WithLimit: use rt.DB, rt.Redis, rt.Kafka, rt.Provider, rt.S3, the limits: config"},
 	{"use-zlog", "no fmt.Print* / log.* for logging: zlog"},
@@ -36,6 +39,7 @@ var Rules = []Rule{
 	{"upload-through-gateway", "no FormFile / multipart / S3.Put in a gateway handler: the client uploads to a presigned link"},
 	{"tests", "a handler package has at least one test"},
 	{"framework-file", "framework files (Makefile, Dockerfile, CI, cmd/<svc>/main.go, ...) are not edited: devkit update owns them"},
+	{"conf-yaml", "every conf/*.yaml can be read the way the service reads it at start (${VAR} / ${VAR:-default} expanded, then YAML, where a key written twice in one block is an error): a file that does not parse keeps the service from starting"},
 	{"local-loopback", "conf/local.yaml listens on 127.0.0.1, not on every network interface: the local network must not reach a developer's services"},
 	{"common-version", "go.mod's kit-common version equals the template's (devkit update changes it)"},
 	{"common-checkout", "the project's kit-common/ checkout has no local changes"},
