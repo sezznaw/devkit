@@ -73,7 +73,7 @@ Every further service in the same project is just `devkit ngs <name>`.
 
 ```sh
 devkit nas gateway
-cd gateway && make run
+cd gateway && make run      # your machine, with a Nacos and a Redis on it (conf/local.yaml has the docker commands)
 curl 'http://127.0.0.1:8080/ping?message=hi'
 ```
 

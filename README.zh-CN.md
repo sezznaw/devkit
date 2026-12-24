@@ -56,7 +56,7 @@ cd order && make run      # 使用 conf/local.yaml：你的电脑和本机上的
 
 ```sh
 devkit nas gateway
-cd gateway && make run
+cd gateway && make run      # 你的电脑，本机要有 Nacos 和 Redis（conf/local.yaml 里有启动它们的 docker 命令）
 curl 'http://127.0.0.1:8080/ping?message=hi'
 ```
 
