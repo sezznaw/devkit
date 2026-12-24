@@ -6,6 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sezznaw/devkit/internal/registry"
+	"github.com/sezznaw/devkit/internal/workspace"
 )
 
 // IDLLockFile is written by `make gen`: the commit of the IDL checkout the
@@ -14,7 +17,40 @@ import (
 // slip into someone else's build. It is committed with the service.
 const IDLLockFile = "idl.lock"
 
-// checkIDLLock: idl.lock exists, matches the IDL checkout, and the commit
+// idlScopePaths lists the IDL paths whose commits or tracked edits affect
+// service: its own directory, shared common/ and errors/ definitions, and the
+// project rules / signed registries (which CI reads at the locked commit).
+func idlScopePaths(idlDir, service string) []string {
+	seen := map[string]bool{}
+	var paths []string
+	add := func(p string) {
+		p = strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(p)), "/")
+		if p == "" || p == "." || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if service != "" {
+		add(service + "/")
+	}
+	add("common/")
+	add("errors/")
+	add(workspace.RulesFile)
+	add(registry.SigFile)
+	if r, err := workspace.LoadProjectRules(idlDir); err == nil {
+		if d := strings.Trim(strings.TrimSpace(r.Lint.ErrorsDir), "/"); d != "" {
+			add(d + "/")
+		}
+		add(r.Lint.ErrorsFile)
+		add(r.Lint.RedisKeys)
+		add(r.Lint.VerifyPerms)
+	}
+	return paths
+}
+
+// checkIDLLock: idl.lock exists, matches the IDL checkout for paths affecting
+// this service, has no tracked uncommitted edits in those paths, and the commit
 // it names has been pushed (CI clones the IDL from the server; an unpushed
 // commit fails there, far from the person who could fix it).
 func checkIDLLock(root, idlDir, service string) []Finding {
@@ -30,19 +66,22 @@ func checkIDLLock(root, idlDir, service string) []Finding {
 	if err != nil {
 		return nil
 	}
+	paths := idlScopePaths(idlDir, service)
 	var out []Finding
 	if want != head {
-		// Only the service's own IDL directory matters: a commit that touched
-		// another service's IDL or the docs does not make this code stale.
-		changed, err := git(idlDir, "log", "--oneline", want+".."+head, "--", service+"/")
+		// Commits touching this service's IDL, shared common/errors, or the
+		// project rules and ownership registries require refreshing idl.lock.
+		logArgs := append([]string{"log", "--oneline", want + ".." + head, "--"}, paths...)
+		changed, err := git(idlDir, logArgs...)
 		if err != nil {
 			out = append(out, Finding{IDLLockFile, 0, "idl-lock", fmt.Sprintf("names IDL commit %s, which the checkout does not know (checkout at %s): run make gen and commit idl.lock", short(want), short(head))})
 		} else if strings.TrimSpace(changed) != "" {
-			out = append(out, Finding{IDLLockFile, 0, "idl-lock", fmt.Sprintf("%s/ changed in the IDL after commit %s (checkout at %s): run make gen and commit idl.lock so the code matches the IDL", service, short(want), short(head))})
+			out = append(out, Finding{IDLLockFile, 0, "idl-lock", fmt.Sprintf("IDL definitions or project rules affecting %s changed after commit %s (checkout at %s): run make gen and commit idl.lock so the service and CI use the current IDL and registries", service, short(want), short(head))})
 		}
 	}
-	if dirty, _ := git(idlDir, "status", "--porcelain"); strings.TrimSpace(dirty) != "" {
-		out = append(out, Finding{IDLLockFile, 0, "idl-lock", "the IDL checkout has uncommitted changes: commit and push the IDL first (the service's CI builds against the IDL on the server)"})
+	statusArgs := append([]string{"status", "--porcelain", "-uno", "--"}, paths...)
+	if dirty, _ := git(idlDir, statusArgs...); strings.TrimSpace(dirty) != "" {
+		out = append(out, Finding{IDLLockFile, 0, "idl-lock", "the IDL checkout has uncommitted changes affecting this service or shared rules: commit and push the IDL first (the service's CI builds against the IDL on the server)"})
 	}
 	// CI's shallow clone cannot answer "is it pushed" (it only has the tip);
 	// there the fetch of the locked commit already proved it.
