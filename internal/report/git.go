@@ -8,26 +8,81 @@ import (
 	"time"
 )
 
+// gitSafeConfig disables user git diff/quote customizations that would alter
+// machine-parsed output.
+var gitSafeConfig = []string{
+	"-c", "diff.noprefix=false",
+	"-c", "diff.mnemonicPrefix=false",
+	"-c", "color.ui=never",
+	"-c", "core.quotepath=false",
+}
+
+func runGitRaw(parent context.Context, dir string, args ...string) ([]byte, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+	full := append(append([]string{}, gitSafeConfig...), args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return cmd.Output()
+}
+
 // git runs one git command in dir and returns its trimmed output.
 func git(dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	return gitCtx(context.Background(), dir, args...)
+}
+
+func gitCtx(parent context.Context, dir string, args ...string) (string, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	full := append(append([]string{}, gitSafeConfig...), args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
+// gitOutCtx runs git returning stdout untrimmed (for unified diffs), ignoring user diff configs.
+func gitOutCtx(parent context.Context, dir string, args ...string) (string, error) {
+	raw, err := runGitRaw(parent, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// gitNulls runs git with -z / NUL-delimited output and returns the fields
+// before each NUL byte, preserving spaces and non-ASCII characters in paths.
+func gitNulls(parent context.Context, dir string, args ...string) ([]string, error) {
+	raw, err := runGitRaw(parent, dir, args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	s := strings.TrimSuffix(string(raw), "\x00")
+	if s == "" {
+		return nil, nil
+	}
+	return strings.Split(s, "\x00"), nil
+}
+
 // gitLines runs git and splits the output into non-empty lines, keeping
-// leading spaces (git status --porcelain starts a line with one).
+// leading spaces.
 func gitLines(dir string, args ...string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
-	raw, err := cmd.Output()
+	return gitLinesCtx(context.Background(), dir, args...)
+}
+
+func gitLinesCtx(parent context.Context, dir string, args ...string) ([]string, error) {
+	raw, err := runGitRaw(parent, dir, args...)
 	if err != nil {
 		return nil, err
 	}

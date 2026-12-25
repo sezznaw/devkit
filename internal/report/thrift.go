@@ -11,13 +11,13 @@ import (
 // IDLChanges is what changed in the Thrift files of the IDL repository,
 // read from the diff so the report names interfaces, not line numbers.
 type IDLChanges struct {
-	Methods []IDLMethod `json:"methods,omitempty"`
-	Structs []IDLItem   `json:"structs,omitempty"`
-	Codes   []IDLCode   `json:"codes,omitempty"`
-	Removed []IDLItem   `json:"removed,omitempty"`
+	Methods []IDLMethod `json:"methods"`
+	Structs []IDLItem   `json:"structs"`
+	Codes   []IDLCode   `json:"codes"`
+	Removed []IDLItem   `json:"removed"`
 	// Flags are added annotation lines that a person must have agreed to
 	// (@public, @perm, @limit, @audit) with the file they appear in.
-	Flags []IDLItem `json:"flags,omitempty"`
+	Flags []IDLItem `json:"flags"`
 }
 
 // IDLMethod is one added service method.
@@ -54,6 +54,11 @@ var (
 // parsed accurately. serviceOf resolves which service a method belongs to by
 // reading the current file; it may be nil.
 func parseThriftDiff(diff string, serviceOf func(file, method string) string) *IDLChanges {
+	ch, _ := parseThriftDiffCount(diff, serviceOf)
+	return ch
+}
+
+func parseThriftDiffCount(diff string, serviceOf func(file, method string) string) (*IDLChanges, int) {
 	ch := &IDLChanges{
 		Methods: []IDLMethod{},
 		Structs: []IDLItem{},
@@ -225,7 +230,7 @@ func parseThriftDiff(diff string, serviceOf func(file, method string) string) *I
 		}
 	}
 	ch.Flags = keptFlags
-	return ch
+	return ch, len(files)
 }
 
 func cleanCommentText(s string) string {

@@ -46,6 +46,7 @@ commit message (the project's AGENTS.md and its finishing skill say how).
 			return fmt.Errorf("not inside a devkit project (no devkit.yaml above %s)", mustGetwd())
 		}
 		r, err := report.Collect(dir, report.Options{
+			Context:    cmd.Context(),
 			Since:      reportFlags.since,
 			AllAuthors: reportFlags.allAuthors,
 			Run:        !reportFlags.noRun,
