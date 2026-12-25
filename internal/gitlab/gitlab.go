@@ -6,8 +6,10 @@ package gitlab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,8 +23,57 @@ type Client struct {
 	HTTP  *http.Client
 }
 
+func isLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func checkTransportScheme(u *url.URL) error {
+	if u == nil || u.Hostname() == "" {
+		return errors.New("gitlab: missing host")
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("gitlab: refusing to send token over insecure http:// to %s (use https://)", u.Host)
+	default:
+		return fmt.Errorf("gitlab: unsupported URL scheme %q", u.Scheme)
+	}
+}
+
+func checkSameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("gitlab: stopped after 10 redirects")
+	}
+	if err := checkTransportScheme(req.URL); err != nil {
+		req.Header.Del("PRIVATE-TOKEN")
+		req.Header.Del("Authorization")
+		return err
+	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+		req.Header.Del("PRIVATE-TOKEN")
+		req.Header.Del("Authorization")
+		return fmt.Errorf("gitlab: refusing cross-host redirect from %s to %s", via[0].URL.Host, req.URL.Host)
+	}
+	return nil
+}
+
 func New(host, token string) *Client {
-	return &Client{Host: strings.TrimRight(host, "/"), Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{
+		Host:  strings.TrimRight(host, "/"),
+		Token: token,
+		HTTP: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: checkSameHostRedirect,
+		},
+	}
 }
 
 type User struct {
@@ -42,6 +93,16 @@ type Project struct {
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, v any) (http.Header, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	base, err := url.Parse(c.Host)
+	if err != nil {
+		return nil, fmt.Errorf("gitlab: invalid host %q: %w", c.Host, err)
+	}
+	if err := checkTransportScheme(base); err != nil {
+		return nil, err
+	}
 	u := c.Host + "/api/v4" + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -51,7 +112,15 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, v any) (htt
 		return nil, err
 	}
 	req.Header.Set("PRIVATE-TOKEN", c.Token)
-	res, err := c.HTTP.Do(req)
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: checkSameHostRedirect}
+	} else if httpClient.CheckRedirect == nil {
+		cp := *httpClient
+		cp.CheckRedirect = checkSameHostRedirect
+		httpClient = &cp
+	}
+	res, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

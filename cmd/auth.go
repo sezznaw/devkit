@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -13,6 +12,7 @@ import (
 	"github.com/sezznaw/devkit/internal/gitlab"
 	"github.com/sezznaw/devkit/internal/hosts"
 	"github.com/sezznaw/devkit/internal/ui"
+	"github.com/sezznaw/devkit/internal/workspace"
 )
 
 var authFlags struct{ tokenStdin bool }
@@ -64,33 +64,25 @@ Run it again to replace the token.`,
 		if err := store.Save(); err != nil {
 			return err
 		}
-		netrc, err := hosts.WriteNetrc(hosts.Hostname(host), token)
+		hostname := hosts.Hostname(host)
+		netrc, err := hosts.WriteNetrc(hostname, token)
 		if err != nil {
 			return err
 		}
-		goPrivate := addGoPrivate(hosts.Hostname(host))
 		fmt.Printf("%s token for %s saved (user %s)\n", ui.Stdout.Success("✓"), host, user.Username)
-		fmt.Printf("  token saved for devkit; %s updated for git and go; GOPRIVATE=%s\n", netrc, goPrivate)
+		if _, err := workspace.EnsureGoPrivate(cmd.Context(), hostname); err != nil {
+			fmt.Printf("  token saved for devkit; %s updated for git and go\n", netrc)
+			fmt.Fprintf(os.Stderr, "  %s GOPRIVATE was not set (%v); devkit pull / ngs will set GOPRIVATE=%s once Go is installed, or run `go env -w GOPRIVATE=%s`\n",
+				ui.Stderr.Attention("warning:"), err, hostname, hostname)
+		} else {
+			goPrivate, _ := workspace.ReadGoPrivate(cmd.Context())
+			if goPrivate == "" {
+				goPrivate = hostname
+			}
+			fmt.Printf("  token saved for devkit; %s updated for git and go; GOPRIVATE=%s\n", netrc, goPrivate)
+		}
 		return nil
 	},
-}
-
-// addGoPrivate adds host to the persistent GOPRIVATE (go env -w) so go
-// fetches this server's modules with the netrc instead of the public proxy.
-func addGoPrivate(hostname string) string {
-	cur, _ := exec.Command("go", "env", "GOPRIVATE").Output()
-	have := strings.TrimSpace(string(cur))
-	for _, p := range strings.Split(have, ",") {
-		if strings.TrimSpace(p) == hostname {
-			return have
-		}
-	}
-	next := hostname
-	if have != "" {
-		next = have + "," + hostname
-	}
-	_ = exec.Command("go", "env", "-w", "GOPRIVATE="+next).Run()
-	return next
 }
 
 func init() {

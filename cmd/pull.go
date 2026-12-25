@@ -177,6 +177,11 @@ Run it again any time: new repositories are cloned, the others fast-forward
 		if err := ensureProjectConfig(dir, host, projects); err != nil {
 			logf("warning: %v", err)
 		}
+		if changed, gerr := workspace.EnsureGoPrivate(ctx, hosts.Hostname(host)); gerr != nil {
+			logf("warning: could not set GOPRIVATE=%s (%v)", hosts.Hostname(host), gerr)
+		} else if changed {
+			logf("GOPRIVATE now includes %s", hosts.Hostname(host))
+		}
 		cfg, err := config.Load()
 		if err != nil {
 			return err

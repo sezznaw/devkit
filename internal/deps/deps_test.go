@@ -1,11 +1,19 @@
 package deps
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -199,5 +207,109 @@ func TestEnsureProfileAppendsOnce(t *testing.T) {
 	}
 	if PathHint([]Status{{Installed: false}}) != "" {
 		t.Fatal("no hint when nothing was installed")
+	}
+}
+
+type noopReporter struct{}
+
+func (noopReporter) Log(string, ...any)                                {}
+func (noopReporter) Writer() io.Writer                                 { return io.Discard }
+func (noopReporter) Progress(r io.Reader, _ int64, _ string) io.Reader { return r }
+
+func buildFakeGoTarGz(t *testing.T, script string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	binName := "go/bin/go"
+	if runtime.GOOS == "windows" {
+		binName = "go/bin/go.exe"
+	}
+	hdr := &tar.Header{
+		Name: binName,
+		Mode: 0o755,
+		Size: int64(len(script)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestInstallGoVerifiesSHA256AndStagesAtomically(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake go binary requires unix")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	origPath := os.Getenv("PATH")
+	t.Cleanup(func() { os.Setenv("PATH", origPath) })
+
+	goodTar, goodSHA := buildFakeGoTarGz(t, "#!/bin/sh\necho 'go version go1.26.12 "+runtime.GOOS+"/"+runtime.GOARCH+"'\n")
+	brokenTar, brokenSHA := buildFakeGoTarGz(t, "#!/bin/sh\nexit 1\n")
+	filename := fmt.Sprintf("go1.26.12.%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+
+	var serveSHA string
+	var serveTar []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `[{"version":"go1.26.12","stable":true,"files":[{"filename":%q,"os":%q,"arch":%q,"kind":"archive","size":%d,"sha256":%q}]}]`,
+				filename, runtime.GOOS, runtime.GOARCH, len(serveTar), serveSHA)
+		case "/dl/" + filename:
+			_, _ = w.Write(serveTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldList, oldBase := goDownloadsURL, goDownloadBaseURL
+	goDownloadsURL = srv.URL + "/dl/?mode=json"
+	goDownloadBaseURL = srv.URL + "/dl/"
+	defer func() {
+		goDownloadsURL = oldList
+		goDownloadBaseURL = oldBase
+	}()
+
+	// 1. Mismatched SHA-256 must fail without creating ~/.devkit/go.
+	serveTar = goodTar
+	serveSHA = strings.Repeat("0", 64)
+	if err := installGo(context.Background(), noopReporter{}); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".devkit", "go")); err == nil {
+		t.Fatal("~/.devkit/go should not exist after checksum mismatch")
+	}
+
+	// 2. Broken `go version` binary inside valid archive must fail before ~/.devkit/go is put in place.
+	serveTar = brokenTar
+	serveSHA = brokenSHA
+	if err := installGo(context.Background(), noopReporter{}); err == nil {
+		t.Fatal("expected broken extracted Go binary to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".devkit", "go")); err == nil {
+		t.Fatal("~/.devkit/go should not exist after failed verification")
+	}
+
+	// 3. Valid archive and matching SHA-256 installs cleanly into ~/.devkit/go.
+	serveTar = goodTar
+	serveSHA = goodSHA
+	if err := installGo(context.Background(), noopReporter{}); err != nil {
+		t.Fatalf("installGo failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".devkit", "go", "bin", "go")); err != nil {
+		t.Fatalf("installed go binary missing: %v", err)
 	}
 }

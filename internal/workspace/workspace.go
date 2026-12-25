@@ -183,18 +183,48 @@ func hasIdentity(ctx context.Context, dir string) bool {
 	return strings.TrimSpace(name) != "" && strings.TrimSpace(email) != ""
 }
 
+func findGoBinary() (string, error) {
+	if p, err := exec.LookPath("go"); err == nil {
+		return p, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, ".devkit", "go", "bin", "go")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand, nil
+		}
+	}
+	return "", errors.New("go toolchain not found in PATH")
+}
+
+// ReadGoPrivate returns the current `go env GOPRIVATE` value.
+func ReadGoPrivate(ctx context.Context) (string, error) {
+	goBin, err := findGoBinary()
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.CommandContext(ctx, goBin, "env", "GOPRIVATE").Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOPRIVATE: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // EnsureGoPrivate makes sure `go env GOPRIVATE` covers pattern (e.g.
 // "github.com/sezznaw") so that `go get` of private modules bypasses the
 // public proxy and checksum database. Only needed for private repositories.
 // Returns true if it changed anything.
 func EnsureGoPrivate(ctx context.Context, pattern string) (bool, error) {
-	host := pattern
+	host := strings.TrimSpace(pattern)
 	if host == "" {
 		return false, nil
 	}
-	out, err := exec.CommandContext(ctx, "go", "env", "GOPRIVATE").Output()
+	goBin, err := findGoBinary()
 	if err != nil {
-		return false, errors.New("go toolchain not found in PATH")
+		return false, err
+	}
+	out, err := exec.CommandContext(ctx, goBin, "env", "GOPRIVATE").Output()
+	if err != nil {
+		return false, fmt.Errorf("go env GOPRIVATE: %w", err)
 	}
 	current := strings.TrimSpace(string(out))
 	for _, p := range strings.Split(current, ",") {
@@ -210,7 +240,7 @@ func EnsureGoPrivate(ctx context.Context, pattern string) (bool, error) {
 	if current != "" {
 		next = current + "," + host
 	}
-	if err := exec.CommandContext(ctx, "go", "env", "-w", "GOPRIVATE="+next).Run(); err != nil {
+	if err := exec.CommandContext(ctx, goBin, "env", "-w", "GOPRIVATE="+next).Run(); err != nil {
 		return false, fmt.Errorf("go env -w GOPRIVATE: %w", err)
 	}
 	return true, nil

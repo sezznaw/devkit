@@ -43,7 +43,7 @@ var configSetCmd = &cobra.Command{
 	Short: "Set a configuration key (" + strings.Join(config.Keys, ", ") + ")",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.Load()
+		cfg, err := config.LoadFile()
 		if err != nil {
 			return err
 		}

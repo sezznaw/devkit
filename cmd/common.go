@@ -154,6 +154,14 @@ func syncProject(ctx context.Context, cfg *config.Config, project string, team t
 			log("go.work updated: \"go to definition\" on the common library opens %s/", workspace.CommonDir)
 		}
 	}
+	if ws, _ := workspace.LoadConfig(project); ws != nil && ws.GoPrivate && ws.ModulePrefix != "" {
+		pattern := workspace.OrgPattern(ws.ModulePrefix)
+		if changed, err := workspace.EnsureGoPrivate(ctx, pattern); err != nil {
+			log("warning: %v", err)
+		} else if changed {
+			log("GOPRIVATE now includes %s", pattern)
+		}
+	}
 	return state
 }
 

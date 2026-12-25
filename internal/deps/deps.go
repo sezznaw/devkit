@@ -19,6 +19,8 @@ package deps
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -395,17 +397,30 @@ type goRelease struct {
 		Arch     string `json:"arch"`
 		Kind     string `json:"kind"`
 		Size     int64  `json:"size"`
+		SHA256   string `json:"sha256"`
 	} `json:"files"`
 }
 
-// installGo downloads the latest stable toolchain from go.dev into ~/.devkit/go.
+var goDownloadBaseURL = "https://go.dev/dl/"
+
+// installGo downloads the latest stable toolchain from go.dev, verifies its
+// SHA-256 checksum, extracts it into a staging directory, checks that `go
+// version` executes cleanly, and atomically moves it into ~/.devkit/go.
 func installGo(ctx context.Context, rep Reporter) error {
 	rep.Log("Go not found, downloading the latest release from go.dev")
 	client := &http.Client{Timeout: 15 * time.Minute}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://go.dev/dl/?mode=json", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, goDownloadsURL, nil)
+	if err != nil {
+		return err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		status := resp.Status
+		resp.Body.Close()
+		return fmt.Errorf("%s: %s", goDownloadsURL, status)
 	}
 	var rels []goRelease
 	err = json.NewDecoder(resp.Body).Decode(&rels)
@@ -413,16 +428,15 @@ func installGo(ctx context.Context, rep Reporter) error {
 	if err != nil {
 		return err
 	}
-	var filename string
+	var filename, wantSHA, version string
 	var size int64
-	var version string
 	for _, r := range rels {
 		if !r.Stable {
 			continue
 		}
 		for _, f := range r.Files {
 			if f.OS == runtime.GOOS && f.Arch == runtime.GOARCH && f.Kind == "archive" {
-				filename, size, version = f.Filename, f.Size, r.Version
+				filename, size, wantSHA, version = f.Filename, f.Size, strings.ToLower(strings.TrimSpace(f.SHA256)), r.Version
 				break
 			}
 		}
@@ -433,8 +447,18 @@ func installGo(ctx context.Context, rep Reporter) error {
 	if filename == "" {
 		return fmt.Errorf("no Go archive for %s/%s on go.dev", runtime.GOOS, runtime.GOARCH)
 	}
+	if strings.ContainsAny(filename, `/\`) || !filepath.IsLocal(filename) {
+		return fmt.Errorf("unsafe Go archive filename %q", filename)
+	}
+	if len(wantSHA) != sha256.Size*2 {
+		return fmt.Errorf("go.dev metadata for %s has invalid sha256 checksum %q", filename, wantSHA)
+	}
 
-	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "https://go.dev/dl/"+filename, nil)
+	dlURL := strings.TrimRight(goDownloadBaseURL, "/") + "/" + filename
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return err
+	}
 	resp, err = client.Do(req)
 	if err != nil {
 		return err
@@ -452,20 +476,56 @@ func installGo(ctx context.Context, rep Reporter) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, rep.Progress(resp.Body, size, filename)); err != nil {
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, hasher), rep.Progress(resp.Body, size, filename)); err != nil {
 		tmp.Close()
 		return err
 	}
-	tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if gotSHA := hex.EncodeToString(hasher.Sum(nil)); gotSHA != wantSHA {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", filename, gotSHA, wantSHA)
+	}
+
+	stageDir, err := os.MkdirTemp(root, ".go-stage-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stageDir)
 
 	dest := filepath.Join(root, "go")
-	os.RemoveAll(dest)
 	rep.Log("extracting %s to %s", version, dest)
-	// The archive contains a top-level "go/" directory; extract into ~/.devkit.
-	cmd := exec.CommandContext(ctx, "tar", "-xzf", tmp.Name(), "-C", root)
+	cmd := exec.CommandContext(ctx, "tar", "-xzf", tmp.Name(), "-C", stageDir)
 	cmd.Stderr = rep.Writer()
 	if err := cmd.Run(); err != nil {
 		return err
+	}
+	stagedRoot := filepath.Join(stageDir, "go")
+	goBinName := "go"
+	if runtime.GOOS == "windows" {
+		goBinName = "go.exe"
+	}
+	stagedBin := filepath.Join(stagedRoot, "bin", goBinName)
+	if out, err := exec.CommandContext(ctx, stagedBin, "version").CombinedOutput(); err != nil {
+		return fmt.Errorf("verify extracted Go toolchain: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	var backupDir string
+	if _, err := os.Lstat(dest); err == nil {
+		backupDir = filepath.Join(root, fmt.Sprintf(".go-old-%d", time.Now().UnixNano()))
+		if err := os.Rename(dest, backupDir); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(stagedRoot, dest); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, dest)
+		}
+		return err
+	}
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
 	}
 	prependPath(filepath.Join(dest, "bin"))
 	return nil

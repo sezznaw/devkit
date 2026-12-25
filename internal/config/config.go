@@ -87,8 +87,10 @@ func Path() (string, error) {
 	return filepath.Join(dir, FileName), nil
 }
 
-// Load reads the config file (missing file is not an error) and applies env overrides.
-func Load() (*Config, error) {
+// LoadFile reads ~/.devkit/config.yaml without applying DEVKIT_* environment
+// overrides. Used by `devkit config set` so transient shell variables (such as
+// DEVKIT_GITHUB_TOKEN) are never persisted into the config file.
+func LoadFile() (*Config, error) {
 	cfg := &Config{}
 	p, err := Path()
 	if err != nil {
@@ -103,13 +105,20 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("parse config %s: %w", p, err)
 		}
 	}
-	// The framework's own repositories are fixed for everyone who uses it: a
-	// fresh machine needs no config file before devkit login / pull / update.
 	if cfg.RegistryRepo == "" {
 		cfg.RegistryRepo = DefaultRegistryRepo
 	}
 	if cfg.DevkitRepo == "" {
 		cfg.DevkitRepo = DefaultDevkitRepo
+	}
+	return cfg, nil
+}
+
+// Load reads the config file (missing file is not an error) and applies env overrides.
+func Load() (*Config, error) {
+	cfg, err := LoadFile()
+	if err != nil {
+		return nil, err
 	}
 	env := map[string]*string{
 		"DEVKIT_GITHUB_HOST":   &cfg.GitHubHost,
@@ -130,7 +139,7 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// Save writes the config file with owner-only permissions (it may contain a token).
+// Save writes the config file atomically with owner-only permissions (0600).
 func Save(cfg *Config) error {
 	p, err := Path()
 	if err != nil {
@@ -140,7 +149,45 @@ func Save(cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, data, 0o600)
+	return writeFileAtomic0600(p, data)
+}
+
+func writeFileAtomic0600(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // Set assigns a key by its config-file name.
