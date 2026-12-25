@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -47,6 +49,53 @@ type Installed struct {
 	// whatever Version says. The kind and not the commands: this file is
 	// committed, and what runs comes from the template.
 	PendingHook string `json:"pendingHook,omitempty"`
+}
+
+// ValidRelPath reports whether rel is a clean, slash-separated path strictly
+// inside a service root (no leading `/`, no `..`, no backslashes).
+func ValidRelPath(rel string) bool {
+	if rel == "" || rel == "." || strings.Contains(rel, `\`) || strings.HasPrefix(rel, "/") {
+		return false
+	}
+	if path.Clean(rel) != rel {
+		return false
+	}
+	return filepath.IsLocal(filepath.FromSlash(rel))
+}
+
+// WriteAtomic writes content to dst via a sibling temp file, explicit chmod
+// (unaffected by umask) and atomic rename.
+func WriteAtomic(dst string, content []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".devkit-write-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		return cleanup(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, mode.Perm()); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // FilePath returns the manifest location for a project root.
@@ -85,19 +134,39 @@ func Load(root string) (*Manifest, error) {
 	if m.Components == nil {
 		m.Components = map[string]*Installed{}
 	}
+	if err := m.validate(p); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
-// Save writes the manifest with stable key ordering.
+func (m *Manifest) validate(where string) error {
+	for name, c := range m.Components {
+		if c == nil {
+			return fmt.Errorf("parse %s: component %q entry is null", where, name)
+		}
+		if c.Files == nil {
+			c.Files = map[string]string{}
+		}
+		for rel := range c.Files {
+			if !ValidRelPath(rel) {
+				return fmt.Errorf("parse %s: component %q has path %q outside service root", where, name, rel)
+			}
+		}
+	}
+	return nil
+}
+
+// Save writes the manifest atomically with stable key ordering.
 func (m *Manifest) Save() error {
-	if err := os.MkdirAll(filepath.Dir(m.path), 0o755); err != nil {
+	if err := m.validate(m.path); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.path, append(data, '\n'), 0o644)
+	return WriteAtomic(m.path, append(data, '\n'), 0o644)
 }
 
 // Names returns installed component names, sorted.
@@ -113,8 +182,10 @@ func (m *Manifest) Names() []string {
 // Owner returns which installed component wrote the given project-relative path, if any.
 func (m *Manifest) Owner(rel string) (string, bool) {
 	for name, c := range m.Components {
-		if _, ok := c.Files[rel]; ok {
-			return name, true
+		if c != nil {
+			if _, ok := c.Files[rel]; ok {
+				return name, true
+			}
 		}
 	}
 	return "", false
@@ -130,6 +201,9 @@ func HashBytes(b []byte) string {
 func (m *Manifest) Dependents(name string) []string {
 	var out []string
 	for other, c := range m.Components {
+		if c == nil {
+			continue
+		}
 		for _, d := range c.Deps {
 			if d == name {
 				out = append(out, other)
@@ -177,11 +251,14 @@ func (s FileState) String() string {
 // CheckFiles compares every recorded file of a component with what is on disk.
 func (m *Manifest) CheckFiles(root, name string) (map[string]FileState, error) {
 	c, ok := m.Components[name]
-	if !ok {
+	if !ok || c == nil {
 		return nil, fmt.Errorf("component %q is not installed", name)
 	}
 	states := map[string]FileState{}
 	for rel, want := range c.Files {
+		if !ValidRelPath(rel) {
+			return nil, fmt.Errorf("component %q tracks invalid path %q outside service root", name, rel)
+		}
 		got, err := HashFile(filepath.Join(root, filepath.FromSlash(rel)))
 		switch {
 		case errors.Is(err, os.ErrNotExist):

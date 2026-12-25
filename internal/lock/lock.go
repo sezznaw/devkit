@@ -36,6 +36,9 @@ func Files(root string) ([]string, error) {
 	set := map[string]struct{}{}
 	add := func(rel string) {
 		rel = filepath.ToSlash(rel)
+		if !manifest.ValidRelPath(rel) {
+			return
+		}
 		if st, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel))); err == nil && st.Mode().IsRegular() {
 			set[rel] = struct{}{}
 		}

@@ -342,3 +342,181 @@ func TestSkippedHooksAreNotPending(t *testing.T) {
 		t.Errorf("pending: %q", m.Components["svc"].PendingHook)
 	}
 }
+
+func TestUpdateRefusesRenderedPathEscapingRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newFixture(t)
+	outside := filepath.Join(filepath.Dir(f.root), "outside-"+filepath.Base(f.root))
+	t.Cleanup(func() { os.RemoveAll(outside) })
+	f.publish("svc", "0.1.0", nil, []registry.Var{{Name: "Service", Required: true}},
+		map[string]string{"cmd/{{.Service}}/main.go.tmpl": "package main // {{.Service}}\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc", Vars: map[string]string{"Service": "order"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.publish("svc", "0.2.0", nil, []registry.Var{{Name: "Service", Required: true}},
+		map[string]string{"cmd/{{.Service}}/main.go.tmpl": "package main // {{.Service}} v2\n"})
+
+	evil := "../../outside-" + filepath.Base(f.root)
+	if _, err := f.installer(false).Update(context.Background(), Options{Name: "svc", Vars: map[string]string{"Service": evil}}); err == nil {
+		t.Fatal("expected path-escape error")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "main.go")); err == nil {
+		t.Fatalf("wrote outside service root: %s", filepath.Join(outside, "main.go"))
+	}
+	if got := f.read("cmd/order/main.go"); got != "package main // order\n" {
+		t.Fatalf("existing file disturbed: %q", got)
+	}
+}
+
+func TestUpdateRefusesManifestKeyEscapingRoot(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"Makefile": "v1\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(filepath.Dir(f.root), "victim-"+filepath.Base(f.root)+".txt")
+	if err := os.WriteFile(victim, []byte("somebody else's file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(victim) })
+
+	// Tamper manifest in memory and on disk.
+	m, err := manifest.Load(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Components["svc"].Files["../"+filepath.Base(victim)] = manifest.HashBytes([]byte("somebody else's file\n"))
+	if err := m.Save(); err == nil {
+		t.Fatal("expected Save to refuse escaping manifest key")
+	}
+	f.publish("svc", "0.2.0", nil, nil, map[string]string{"Makefile": "v2\n"})
+	in := &Installer{Root: f.root, Source: registry.NewLocal(f.registry), Manifest: m, SkipHooks: true, Log: func(string, ...any) {}}
+	if _, err := in.Update(context.Background(), Options{Name: "svc"}); err == nil {
+		t.Fatal("expected Update to refuse escaping manifest key")
+	}
+	if _, serr := os.Stat(victim); serr != nil {
+		t.Fatalf("victim outside service root was deleted: %v", serr)
+	}
+}
+
+func TestNullComponentInManifestReturnsErrorWithoutPanic(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"Makefile": "v1\n"})
+	if err := os.WriteFile(manifest.FilePath(f.root), []byte(`{"schema":1,"components":{"svc":null}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifest.Load(f.root); err == nil {
+		t.Fatal("expected manifest.Load to reject null component")
+	}
+	in := &Installer{Root: f.root, Source: registry.NewLocal(f.registry), Manifest: &manifest.Manifest{Schema: 1, Components: map[string]*manifest.Installed{"svc": nil}}, SkipHooks: true, Log: func(string, ...any) {}}
+	if _, err := in.Update(context.Background(), Options{Name: "svc"}); err == nil {
+		t.Fatal("expected Update to reject nil component without panic")
+	}
+}
+
+func TestUpdateAppliesTemplateExecutableMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"scripts/run.sh": "#!/bin/sh\necho 1\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	f.publish("svc", "0.2.0", nil, nil, map[string]string{"scripts/run.sh": "#!/bin/sh\necho 1\n"})
+	if err := os.Chmod(filepath.Join(f.registry, "components", "svc", "files", "scripts", "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.installer(false).Update(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(f.root, "scripts", "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("expected executable mode on updated script, got %v", st.Mode().Perm())
+	}
+}
+
+func TestHalfAppliedUpdateRecoversWithoutFalseConflict(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	f := newFixture(t)
+	f.publish("svc", "0.1.0", nil, nil, map[string]string{"a.txt": "a1\n", "m.txt": "m1\n"})
+	if err := f.installer(false).Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	// Block m.txt by replacing it with a non-empty directory so the 1st update stops after writing a.txt.
+	os.Remove(filepath.Join(f.root, "m.txt"))
+	os.MkdirAll(filepath.Join(f.root, "m.txt", "blocker"), 0o755)
+	f.publish("svc", "0.2.0", nil, nil, map[string]string{"a.txt": "a2\n", "m.txt": "m2\n"})
+	if _, err := f.installer(false).Update(context.Background(), Options{Name: "svc"}); err == nil {
+		t.Fatal("expected 1st update to fail on blocked m.txt")
+	}
+
+	// Remove the blocker and restore m.txt to v1; retrying must not treat a.txt ("a2\n") as user-modified.
+	os.RemoveAll(filepath.Join(f.root, "m.txt"))
+	f.write("m.txt", "m1\n")
+	in := f.installer(false)
+	if _, err := in.Update(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatalf("2nd update failed: %v", err)
+	}
+	if len(in.LastSkipped) > 0 || f.read("a.txt.new") != "<missing>" {
+		t.Fatalf("devkit's own output misclassified as user-modified: skipped=%v", in.LastSkipped)
+	}
+	if f.read("a.txt") != "a2\n" || f.read("m.txt") != "m2\n" {
+		t.Fatalf("unexpected file contents: a=%q m=%q", f.read("a.txt"), f.read("m.txt"))
+	}
+}
+
+type stubVersionSource struct {
+	index string
+	dirs  map[string]string
+}
+
+func (s stubVersionSource) Index(context.Context) (*registry.Index, error) {
+	return &registry.Index{Schema: 1, Components: map[string]registry.IndexEntry{"svc": {Version: s.index}}}, nil
+}
+
+func (s stubVersionSource) Fetch(_ context.Context, _, version string) (string, error) {
+	return s.dirs[version], nil
+}
+
+func TestUpdateRefusesSilentDowngradeFromStaleIndex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	mk := func(version, content string) string {
+		dir := t.TempDir()
+		b, _ := json.Marshal(registry.Component{Name: "svc", Version: version})
+		os.WriteFile(filepath.Join(dir, "component.json"), b, 0o644)
+		os.MkdirAll(filepath.Join(dir, "files"), 0o755)
+		os.WriteFile(filepath.Join(dir, "files", "Makefile"), []byte(content), 0o644)
+		return dir
+	}
+	src := stubVersionSource{index: "0.10.0", dirs: map[string]string{"0.9.0": mk("0.9.0", "old\n"), "0.10.0": mk("0.10.0", "new\n")}}
+	root := t.TempDir()
+	m := manifest.New(root)
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	in := &Installer{Root: root, Source: src, Manifest: m, SkipHooks: true, Log: func(string, ...any) {}}
+	if err := in.Install(context.Background(), Options{Name: "svc"}); err != nil {
+		t.Fatal(err)
+	}
+	src.index = "0.9.0"
+	in.Source = src
+	if out, err := in.Outdated(context.Background()); err != nil || len(out) != 0 {
+		t.Errorf("stale index must not report installed newer version as outdated: out=%v err=%v", out, err)
+	}
+	changed, err := in.Update(context.Background(), Options{Name: "svc"})
+	if err == nil || changed {
+		t.Fatalf("expected downgrade refusal, got changed=%v err=%v", changed, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "Makefile"))
+	if string(b) != "new\n" || in.Manifest.Components["svc"].Version != "0.10.0" {
+		t.Fatalf("service was downgraded: Makefile=%q version=%s", b, in.Manifest.Components["svc"].Version)
+	}
+	// Explicit --version is still honoured when requested deliberately.
+	if changed, err := in.Update(context.Background(), Options{Name: "svc", Version: "0.9.0"}); err != nil || !changed {
+		t.Fatalf("explicit --version downgrade failed: changed=%v err=%v", changed, err)
+	}
+}

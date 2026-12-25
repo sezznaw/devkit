@@ -119,7 +119,7 @@ func (in *Installer) install(ctx context.Context, idx *registry.Index, opts Opti
 func (in *Installer) Update(ctx context.Context, opts Options) (bool, error) {
 	name := opts.Name
 	old, ok := in.Manifest.Components[name]
-	if !ok {
+	if !ok || old == nil {
 		return false, fmt.Errorf("component %s is not part of this service", name)
 	}
 	idx, err := in.Source.Index(ctx)
@@ -127,10 +127,15 @@ func (in *Installer) Update(ctx context.Context, opts Options) (bool, error) {
 		return false, err
 	}
 	target := opts.Version
+	explicitVersion := target != ""
 	if target == "" {
 		if target, err = latestVersion(idx, name); err != nil {
 			return false, err
 		}
+	}
+	if !explicitVersion && !in.Force && registry.CompareVersions(target, old.Version) < 0 {
+		return false, fmt.Errorf("refusing to downgrade %s from installed %s to older registry version %s (pass --version %s or --force if intentional)",
+			name, old.Version, target, target)
 	}
 	comp, dir, err := in.fetch(ctx, name, target)
 	if err != nil {
@@ -229,7 +234,7 @@ func (in *Installer) Outdated(ctx context.Context) ([]Outdated, error) {
 			out = append(out, Outdated{Name: name, Installed: c.Version, Latest: "(removed from registry)"})
 			continue
 		}
-		if entry.Version != c.Version {
+		if registry.CompareVersions(entry.Version, c.Version) > 0 {
 			out = append(out, Outdated{Name: name, Installed: c.Version, Latest: entry.Version})
 		}
 	}

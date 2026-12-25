@@ -89,3 +89,13 @@ func TestEmptyRenderedTemplateProducesNoFile(t *testing.T) {
 		t.Fatalf("files = %v; want [a.yml empty.txt] (verbatim empty files are kept, empty templates are not)", got)
 	}
 }
+
+func TestBuildRejectsRenderedPathEscapingRoot(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "files", "cmd", "{{.Service}}", "main.go.tmpl"), "package main\n")
+	for _, bad := range []string{"../../outside", "../sibling", "/abs"} {
+		if _, err := Build(src, map[string]string{"Service": bad}); err == nil {
+			t.Errorf("Build accepted escaping Service=%q", bad)
+		}
+	}
+}

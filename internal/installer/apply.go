@@ -32,6 +32,11 @@ type Result struct {
 // installed state of the same component (old may be nil for a fresh install).
 // It returns the file→hash map to store in the manifest.
 func (in *Installer) applyPlan(name string, plan *render.Plan, old *manifest.Installed) (map[string]string, *Result, error) {
+	for _, f := range plan.Files {
+		if !manifest.ValidRelPath(f.Rel) {
+			return nil, nil, fmt.Errorf("rendered path %q escapes service root", f.Rel)
+		}
+	}
 	states := map[string]manifest.FileState{}
 	if old != nil {
 		var err error
@@ -41,13 +46,19 @@ func (in *Installer) applyPlan(name string, plan *render.Plan, old *manifest.Ins
 		}
 	}
 
-	// Pre-pass: files we would create that exist on disk and are not ours.
+	// Pre-pass: files we would create that exist on disk and are not ours
+	// (unless on-disk content already equals our rendered output from a prior
+	// interrupted attempt).
 	var conflicts []string
 	for _, f := range plan.Files {
 		if _, ours := states[f.Rel]; ours {
 			continue
 		}
-		if _, err := os.Stat(in.abs(f.Rel)); errors.Is(err, os.ErrNotExist) {
+		abs := in.abs(f.Rel)
+		if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if diskHash, herr := manifest.HashFile(abs); herr == nil && diskHash == manifest.HashBytes(f.Content) {
 			continue
 		}
 		conflicts = append(conflicts, f.Rel)
@@ -61,21 +72,32 @@ func (in *Installer) applyPlan(name string, plan *render.Plan, old *manifest.Ins
 	hashes := make(map[string]string, len(plan.Files))
 	for _, f := range plan.Files {
 		abs := in.abs(f.Rel)
+		wantHash := manifest.HashBytes(f.Content)
 		state, ours := states[f.Rel]
-		_, exists := os.Stat(abs)
+		_, existsErr := os.Stat(abs)
+		// If a prior update stopped halfway, on-disk content may already match
+		// the incoming template output while the manifest still holds the old
+		// version's hash: treat devkit's own output as unchanged rather than
+		// user-modified.
+		alreadyMatchesNew := false
+		if existsErr == nil {
+			if diskHash, herr := manifest.HashFile(abs); herr == nil && diskHash == wantHash {
+				alreadyMatchesNew = true
+			}
+		}
 		mustBackup := false
 		switch {
-		case ours && state == manifest.Modified && !in.Force:
+		case ours && state == manifest.Modified && !alreadyMatchesNew && !in.Force:
 			// Leave the user's file alone; drop the new content next to it.
 			if err := writeFile(abs+NewSuffix, f.Content, f.Mode); err != nil {
 				return nil, nil, err
 			}
 			res.Skipped = append(res.Skipped, f.Rel)
-			hashes[f.Rel] = manifest.HashBytes(f.Content)
+			hashes[f.Rel] = wantHash
 			continue
-		case ours && state == manifest.Modified && in.Force:
+		case ours && state == manifest.Modified && !alreadyMatchesNew && in.Force:
 			mustBackup = true
-		case !ours && exists == nil && in.Force:
+		case !ours && existsErr == nil && !alreadyMatchesNew && in.Force:
 			mustBackup = true
 		}
 		if mustBackup {
@@ -90,7 +112,7 @@ func (in *Installer) applyPlan(name string, plan *render.Plan, old *manifest.Ins
 		// A stale .new from an earlier skipped update is now obsolete.
 		os.Remove(abs + NewSuffix)
 		res.Written = append(res.Written, f.Rel)
-		hashes[f.Rel] = manifest.HashBytes(f.Content)
+		hashes[f.Rel] = wantHash
 	}
 
 	// Files the previous version produced that the new one does not.
@@ -106,6 +128,9 @@ func (in *Installer) applyPlan(name string, plan *render.Plan, old *manifest.Ins
 	}
 	sort.Strings(stale)
 	for _, rel := range stale {
+		if !manifest.ValidRelPath(rel) {
+			return nil, nil, fmt.Errorf("manifest tracks invalid path %q outside service root", rel)
+		}
 		switch states[rel] {
 		case manifest.Unchanged:
 			if err := os.Remove(in.abs(rel)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -135,10 +160,7 @@ func (in *Installer) abs(rel string) string {
 }
 
 func writeFile(path string, content []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, content, mode|0o600)
+	return manifest.WriteAtomic(path, content, mode|0o600)
 }
 
 // pruneEmptyDirs removes dir and its parents while they are empty, stopping at root.

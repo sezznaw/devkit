@@ -81,7 +81,7 @@ func BuildFrom(filesDir string, vars map[string]string) (*Plan, error) {
 			}
 			content = []byte(rendered)
 		}
-		if strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+		if !manifest.ValidRelPath(rel) {
 			return fmt.Errorf("rendered path escapes project: %s", rel)
 		}
 		info, err := d.Info()
@@ -102,11 +102,11 @@ func BuildFrom(filesDir string, vars map[string]string) (*Plan, error) {
 func (p *Plan) Apply(root string) (map[string]string, error) {
 	hashes := make(map[string]string, len(p.Files))
 	for _, f := range p.Files {
-		abs := filepath.Join(root, filepath.FromSlash(f.Rel))
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-			return nil, err
+		if !manifest.ValidRelPath(f.Rel) {
+			return nil, fmt.Errorf("rendered path escapes project: %s", f.Rel)
 		}
-		if err := os.WriteFile(abs, f.Content, f.Mode|0o600); err != nil {
+		abs := filepath.Join(root, filepath.FromSlash(f.Rel))
+		if err := manifest.WriteAtomic(abs, f.Content, f.Mode|0o600); err != nil {
 			return nil, err
 		}
 		h, err := manifest.HashFile(abs)
