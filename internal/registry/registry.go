@@ -48,45 +48,74 @@ func DefaultKeyPath() (string, error) {
 // and, when it names one, lint.redis_keys. Missing files are skipped so a
 // project without a key registry still signs its rules file.
 func Files(idlDir string) ([]string, error) {
-	var files []string
-	rules := filepath.Join(idlDir, RulesFile)
-	if _, err := os.Stat(rules); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	files = append(files, RulesFile)
-	data, err := os.ReadFile(rules)
+	files, _, err := ReadSnapshot(idlDir)
+	return files, err
+}
+
+// ReadSnapshot reads every registry file in idlDir once into memory so callers
+// can inspect, diff and sign the exact same bytes without TOCTOU races.
+func ReadSnapshot(idlDir string) ([]string, map[string][]byte, error) {
+	rulesPath := filepath.Join(idlDir, RulesFile)
+	data, err := os.ReadFile(rulesPath)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
 	}
+	files := []string{RulesFile}
+	contents := map[string][]byte{RulesFile: data}
+
 	var r struct {
 		Lint struct {
 			RedisKeys string `yaml:"redis_keys"`
 		} `yaml:"lint"`
 	}
 	if err := yaml.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", rules, err)
+		return nil, nil, fmt.Errorf("parse %s: %w", rulesPath, err)
 	}
 	if k := strings.TrimSpace(r.Lint.RedisKeys); k != "" {
-		if _, err := os.Stat(filepath.Join(idlDir, k)); err == nil {
-			files = append(files, filepath.ToSlash(k))
+		clean := filepath.ToSlash(k)
+		if strings.Contains(k, `\`) || !filepath.IsLocal(filepath.FromSlash(clean)) {
+			return nil, nil, fmt.Errorf("lint.redis_keys %q escapes the IDL directory", k)
+		}
+		kb, err := os.ReadFile(filepath.Join(idlDir, filepath.FromSlash(clean)))
+		if err == nil {
+			if clean != RulesFile {
+				files = append(files, clean)
+				contents[clean] = kb
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
 		}
 	}
-	return files, nil
+	return files, contents, nil
 }
 
 // Manifest is the signed text: the format line, then "<file> sha256:<hex>"
 // per file in the given order. Comments and the signature line are not part
 // of it, so the file can carry an explanation for the reader.
 func Manifest(idlDir string, files []string) (string, error) {
-	var b strings.Builder
-	b.WriteString(formatLine + "\n")
+	contents := make(map[string][]byte, len(files))
 	for _, f := range files {
 		data, err := os.ReadFile(filepath.Join(idlDir, filepath.FromSlash(f)))
 		if err != nil {
 			return "", err
+		}
+		contents[f] = data
+	}
+	return ManifestFromBytes(files, contents)
+}
+
+// ManifestFromBytes builds the signed manifest text directly from an in-memory
+// snapshot of file contents.
+func ManifestFromBytes(files []string, contents map[string][]byte) (string, error) {
+	var b strings.Builder
+	b.WriteString(formatLine + "\n")
+	for _, f := range files {
+		data, ok := contents[f]
+		if !ok {
+			return "", fmt.Errorf("missing snapshot content for %s", f)
 		}
 		sum := sha256.Sum256(data)
 		fmt.Fprintf(&b, "%s sha256:%s\n", f, hex.EncodeToString(sum[:]))
@@ -117,14 +146,20 @@ func Keygen(keyPath string) (string, error) {
 // Sign writes idlDir/registry.sig for the current registries with the
 // private key. It returns the signed files.
 func Sign(idlDir string, priv ed25519.PrivateKey) ([]string, error) {
-	files, err := Files(idlDir)
+	files, contents, err := ReadSnapshot(idlDir)
 	if err != nil {
 		return nil, err
 	}
+	return SignSnapshot(idlDir, files, contents, priv)
+}
+
+// SignSnapshot signs the provided in-memory registry snapshot and writes
+// idlDir/registry.sig atomically without re-reading the files from disk.
+func SignSnapshot(idlDir string, files []string, contents map[string][]byte, priv ed25519.PrivateKey) ([]string, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%s has no %s: nothing to sign", idlDir, RulesFile)
 	}
-	manifest, err := Manifest(idlDir, files)
+	manifest, err := ManifestFromBytes(files, contents)
 	if err != nil {
 		return nil, err
 	}
@@ -135,9 +170,34 @@ func Sign(idlDir string, priv ed25519.PrivateKey) ([]string, error) {
 	b.WriteString("# 别人改了这些文件，所有服务的 make lint 都会红。要加一行：把要加的内容发给项目所有者确认并签名。\n")
 	b.WriteString(manifest)
 	b.WriteString("sig ed25519:" + base64.StdEncoding.EncodeToString(sig) + "\n")
-	if err := os.WriteFile(filepath.Join(idlDir, SigFile), b.Bytes(), 0o644); err != nil {
+
+	sigPath := filepath.Join(idlDir, SigFile)
+	tmp, err := os.CreateTemp(idlDir, "."+SigFile+".*")
+	if err != nil {
 		return nil, err
 	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.Write(b.Bytes()); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpName, sigPath); err != nil {
+		return nil, err
+	}
+	cleanup = false
 	return files, nil
 }
 
@@ -146,10 +206,15 @@ func Sign(idlDir string, priv ed25519.PrivateKey) ([]string, error) {
 // the holder of the private key. The error text is written for the lint
 // finding: it says which file changed, or that the signature is missing.
 func Verify(idlDir string, pub ed25519.PublicKey) error {
-	files, err := Files(idlDir)
+	files, contents, err := ReadSnapshot(idlDir)
 	if err != nil {
 		return err
 	}
+	return VerifySnapshot(idlDir, files, contents, pub)
+}
+
+// VerifySnapshot checks idlDir/registry.sig against a pre-read snapshot.
+func VerifySnapshot(idlDir string, files []string, contents map[string][]byte, pub ed25519.PublicKey) error {
 	if len(files) == 0 {
 		return nil // no devkit.yaml: nothing is registered, nothing to protect
 	}
@@ -164,8 +229,6 @@ func Verify(idlDir string, pub ed25519.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	// The signed set must be exactly the current set: a registry added since
-	// the last signing (or one dropped from devkit.yaml) also needs a signature.
 	for _, f := range files {
 		if _, ok := recorded[f]; !ok {
 			return fmt.Errorf("idl/%s 没有登记 %s：登记表变了但没有重新签名", SigFile, f)
@@ -174,7 +237,7 @@ func Verify(idlDir string, pub ed25519.PublicKey) error {
 	if len(signed) != len(files) {
 		return fmt.Errorf("idl/%s 列的文件和现在的登记表对不上：登记表变了但没有重新签名", SigFile)
 	}
-	manifest, err := Manifest(idlDir, signed)
+	manifest, err := ManifestFromBytes(signed, contents)
 	if err != nil {
 		return err
 	}

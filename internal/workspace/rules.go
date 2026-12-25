@@ -111,6 +111,15 @@ func CheckProjectRules(idlDir string) error {
 	if err != nil {
 		return err
 	}
+	return CheckProjectRulesBytes(path, data)
+}
+
+// CheckProjectRulesBytes validates already-read <idlDir>/devkit.yaml bytes
+// strictly with KnownFields(true).
+func CheckProjectRulesBytes(path string, data []byte) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
 	var doc struct {
 		Lint    LintRules      `yaml:"lint"`
 		Project *SharedProject `yaml:"project"`

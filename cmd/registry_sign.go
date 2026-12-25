@@ -99,30 +99,33 @@ func (a *asker) openKey(path string) (priv ed25519.PrivateKey, sealed bool, err 
 	return nil, sealed, registry.ErrPassphrase
 }
 
-// signRegistries is devkit registry sign.
+// signRegistries is devkit registry sign. Every file is read once into memory:
+// the diff displayed to the owner is generated directly from those bytes (against
+// the previously signed git blob verified by sha256, bypassing any .git/config
+// clean filters), and SignSnapshot signs those exact bytes.
 func signRegistries(a *asker, stdout io.Writer, dir, keyPath string, team ed25519.PublicKey) error {
-	files, err := registry.Files(dir)
+	files, snapshot, err := registry.ReadSnapshot(dir)
 	if err != nil {
 		return err
 	}
 	if len(files) == 0 {
 		return fmt.Errorf("%s has no %s: nothing to sign", dir, registry.RulesFile)
 	}
-	if err := workspace.CheckProjectRules(dir); err != nil {
+	if err := workspace.CheckProjectRulesBytes(filepath.Join(dir, registry.RulesFile), snapshot[registry.RulesFile]); err != nil {
 		return fmt.Errorf("refusing to sign %s with invalid or unknown keys: %w", registry.RulesFile, err)
 	}
-	if registry.Verify(dir, team) == nil {
+	if registry.VerifySnapshot(dir, files, snapshot, team) == nil {
 		fmt.Fprintf(stdout, "%s: signed and unchanged, nothing to do\n", strings.Join(files, ", "))
 		return nil
 	}
 	if !a.terminal {
 		return errNeedsPerson("devkit registry sign")
 	}
-	shown, err := registry.Manifest(dir, files)
+	shown, err := registry.ManifestFromBytes(files, snapshot)
 	if err != nil {
 		return err
 	}
-	showChanges(a.out, dir, files, registry.LastSigned(dir, team))
+	showChangesSnapshot(a.out, dir, files, snapshot, registry.LastSigned(dir, team))
 	priv, sealed, err := a.openKey(keyPath)
 	if err != nil {
 		return err
@@ -132,10 +135,14 @@ func signRegistries(a *asker, stdout io.Writer, dir, keyPath string, team ed2551
 			return errors.New("not signed")
 		}
 	}
-	if now, err := registry.Manifest(dir, files); err != nil || now != shown {
+	nowFiles, nowSnap, err := registry.ReadSnapshot(dir)
+	if err != nil {
 		return errors.New("not signed: a registry changed while you were reading; run the command again")
 	}
-	if files, err = registry.Sign(dir, priv); err != nil {
+	if now, err := registry.ManifestFromBytes(nowFiles, nowSnap); err != nil || now != shown {
+		return errors.New("not signed: a registry changed while you were reading; run the command again")
+	}
+	if files, err = registry.SignSnapshot(dir, files, snapshot, priv); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "signed %s -> %s\n", strings.Join(files, ", "), filepath.Join(dir, registry.SigFile))
@@ -145,36 +152,35 @@ func signRegistries(a *asker, stdout io.Writer, dir, keyPath string, team ed2551
 	return nil
 }
 
-// showChanges prints what the registries grant now that they did not when they
-// were last signed. The signed text is looked up in git by the hash in the
-// signature, not by the commit that last touched registry.sig: a commit that
-// edits both would otherwise show no change at all.
-func showChanges(w io.Writer, dir string, files []string, last map[string]string) {
+// showChangesSnapshot prints what the registries grant now that they did not
+// when they were last signed. The previously signed baseline is looked up in
+// git's object store by sha256 (`git show`, which does not run working-tree
+// clean filters), and the unified diff is computed in memory against snapshot.
+func showChangesSnapshot(w io.Writer, dir string, files []string, snapshot map[string][]byte, last map[string]string) {
 	if len(last) == 0 {
 		fmt.Fprintf(w, "There is no valid signature yet. Read %s in full before you sign.\n\n", strings.Join(files, " and "))
 		return
 	}
 	for _, f := range files {
-		now, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		if err != nil || hexSum(now) == last[f] {
+		now, ok := snapshot[f]
+		if !ok || hexSum(now) == last[f] {
 			continue
 		}
 		if last[f] == "" {
 			fmt.Fprintf(w, "%s is new among the registries. Read it in full before you sign.\n\n", f)
 			continue
 		}
-		commit := signedCommit(dir, f, last[f])
-		if commit == "" {
+		oldBytes, ok := signedBlob(dir, f, last[f])
+		if !ok {
 			fmt.Fprintf(w, "%s changed, and git does not have the text that was signed. Read it in full before you sign.\n\n", f)
 			continue
 		}
-		// no settings of the repository between the owner and the text
-		diff, err := exec.Command("git", "-C", dir, "diff", "--no-ext-diff", "--no-textconv", "--text", "--no-color", commit, "--", f).Output()
-		if err != nil || len(diff) == 0 {
-			fmt.Fprintf(w, "%s changed, and git does not show how (%v). Read it in full before you sign.\n\n", f, err)
+		diff := unifiedDiff(f, oldBytes, now)
+		if diff == "" {
+			fmt.Fprintf(w, "%s changed, and the text differs only in line endings. Read it in full before you sign.\n\n", f)
 			continue
 		}
-		fmt.Fprintf(w, "%s since it was last signed:\n%s\n", f, paintDiff(string(diff)))
+		fmt.Fprintf(w, "%s since it was last signed:\n%s\n", f, paintDiff(diff))
 	}
 	for f := range last {
 		if !slices.Contains(files, f) {
@@ -183,20 +189,152 @@ func showChanges(w io.Writer, dir string, files []string, last map[string]string
 	}
 }
 
-// signedCommit is the newest commit in which the file has the signed content,
-// "" when there is none.
-func signedCommit(dir, file, sum string) string {
-	out, err := exec.Command("git", "-C", dir, "log", "--format=%H", "--", file).Output()
+// signedBlob returns the raw committed bytes of file whose sha256 equals sum.
+func signedBlob(dir, file, sum string) ([]byte, bool) {
+	out, err := exec.Command("git", "-C", dir, "log", "--all", "--format=%H", "--", file).Output()
 	if err != nil {
-		return ""
+		return nil, false
 	}
 	for _, c := range strings.Fields(string(out)) {
 		text, err := exec.Command("git", "-C", dir, "show", c+":./"+file).Output()
 		if err == nil && hexSum(text) == sum {
-			return c
+			return text, true
 		}
 	}
-	return ""
+	return nil, false
+}
+
+type diffOp struct {
+	kind byte // ' ', '-', '+'
+	text string
+}
+
+func splitDiffLines(b []byte) []string {
+	if len(b) == 0 {
+		return nil
+	}
+	s := strings.ReplaceAll(string(b), "\r\n", "\n")
+	s = strings.TrimSuffix(s, "\n")
+	return strings.Split(s, "\n")
+}
+
+// unifiedDiff produces a standard 3-line-context unified diff in memory without
+// invoking external tools or git clean/smudge filters.
+func unifiedDiff(file string, oldBytes, newBytes []byte) string {
+	a := splitDiffLines(oldBytes)
+	b := splitDiffLines(newBytes)
+	m, n := len(a), len(b)
+
+	var ops []diffOp
+	if m*n > 4_000_000 {
+		for _, l := range a {
+			ops = append(ops, diffOp{'-', l})
+		}
+		for _, l := range b {
+			ops = append(ops, diffOp{'+', l})
+		}
+	} else {
+		stride := n + 1
+		dp := make([]int, (m+1)*stride)
+		for i := m - 1; i >= 0; i-- {
+			for j := n - 1; j >= 0; j-- {
+				if a[i] == b[j] {
+					dp[i*stride+j] = dp[(i+1)*stride+j+1] + 1
+				} else {
+					down := dp[(i+1)*stride+j]
+					right := dp[i*stride+j+1]
+					if down >= right {
+						dp[i*stride+j] = down
+					} else {
+						dp[i*stride+j] = right
+					}
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < m && j < n {
+			if a[i] == b[j] {
+				ops = append(ops, diffOp{' ', a[i]})
+				i++
+				j++
+			} else if dp[(i+1)*stride+j] >= dp[i*stride+j+1] {
+				ops = append(ops, diffOp{'-', a[i]})
+				i++
+			} else {
+				ops = append(ops, diffOp{'+', b[j]})
+				j++
+			}
+		}
+		for ; i < m; i++ {
+			ops = append(ops, diffOp{'-', a[i]})
+		}
+		for ; j < n; j++ {
+			ops = append(ops, diffOp{'+', b[j]})
+		}
+	}
+
+	const ctxLines = 3
+	type hunkRange struct{ lo, hi int }
+	var hunks []hunkRange
+	for idx, op := range ops {
+		if op.kind == ' ' {
+			continue
+		}
+		lo := max(0, idx-ctxLines)
+		hi := min(len(ops), idx+ctxLines+1)
+		if len(hunks) > 0 && lo <= hunks[len(hunks)-1].hi {
+			hunks[len(hunks)-1].hi = hi
+		} else {
+			hunks = append(hunks, hunkRange{lo, hi})
+		}
+	}
+	if len(hunks) == 0 {
+		return ""
+	}
+
+	// Precompute 1-based line numbers before each op index.
+	oldLine := make([]int, len(ops)+1)
+	newLine := make([]int, len(ops)+1)
+	oldLine[0], newLine[0] = 1, 1
+	for idx, op := range ops {
+		oldLine[idx+1] = oldLine[idx]
+		newLine[idx+1] = newLine[idx]
+		if op.kind != '+' {
+			oldLine[idx+1]++
+		}
+		if op.kind != '-' {
+			newLine[idx+1]++
+		}
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n", file, file)
+	for _, h := range hunks {
+		oCount, nCount := 0, 0
+		for _, op := range ops[h.lo:h.hi] {
+			if op.kind != '+' {
+				oCount++
+			}
+			if op.kind != '-' {
+				nCount++
+			}
+		}
+		oStart := oldLine[h.lo]
+		if oCount == 0 {
+			oStart--
+		}
+		nStart := newLine[h.lo]
+		if nCount == 0 {
+			nStart--
+		}
+		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", oStart, oCount, nStart, nCount)
+		for _, op := range ops[h.lo:h.hi] {
+			out.WriteByte(op.kind)
+			out.WriteString(op.text)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
 }
 
 func hexSum(b []byte) string {

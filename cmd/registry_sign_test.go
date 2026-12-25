@@ -222,3 +222,68 @@ func TestSignRefusesUnknownKeysInRulesFile(t *testing.T) {
 		t.Fatalf("expected unknown key rejection, got %v", err)
 	}
 }
+
+func TestSignDiffBypassesGitCleanFilter(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newSigner(t)
+	if err := s.sign(s.asker("sign\n")); err != nil {
+		t.Fatal(err)
+	}
+	s.commit()
+
+	// Configure a git clean filter that strips lines containing "ser-evil" when
+	// git reads the working tree during `git diff`.
+	s.write(".gitattributes", "redis-keys.txt filter=hideevil\n")
+	s.git("config", "filter.hideevil.clean", "grep -v ser-evil")
+	s.write("redis-keys.txt", "site:capi: ser-admin ser-member\nwallet: ser-evil\n")
+
+	if err := s.sign(s.asker("sign\n")); err != nil {
+		t.Fatalf("sign failed: %v", err)
+	}
+	said := s.said.String()
+	if !strings.Contains(said, "+wallet: ser-evil") {
+		t.Fatalf("clean filter hid signed grant from human reviewer:\n%s", said)
+	}
+	if !s.signed() {
+		t.Fatal("expected valid signature on snapshot")
+	}
+}
+
+func TestSignSignsExactSnapshotShownWithoutTOCTOU(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := newSigner(t)
+	if err := setPassphrase(s.asker("", testPass, testPass), &s.out, s.key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.sign(s.asker("", testPass)); err != nil {
+		t.Fatal(err)
+	}
+	s.commit()
+
+	approved := "site:capi: ser-admin ser-member\n"
+	s.write("redis-keys.txt", approved)
+
+	a := s.asker("")
+	a.secret = func() ([]byte, error) {
+		// Temporarily swap disk to evil and back to approved (ABA) before answering;
+		// then verify that even if swapped AFTER the post-prompt check cannot happen,
+		// only `approved` (the single snapshot read up front) can ever be signed.
+		s.write("redis-keys.txt", "site:capi: ser-admin\nwallet: ser-evil\n")
+		s.write("redis-keys.txt", approved)
+		return []byte(testPass), nil
+	}
+	if err := s.sign(a); err != nil {
+		t.Fatalf("sign failed: %v", err)
+	}
+	if !strings.Contains(s.said.String(), "+site:capi: ser-admin ser-member") || strings.Contains(s.said.String(), "ser-evil") {
+		t.Fatalf("unexpected diff shown:\n%s", s.said.String())
+	}
+	// Disk has `approved` -> verifies; swapping disk to `ser-evil` MUST fail verification.
+	if !s.signed() {
+		t.Fatal("approved content did not verify")
+	}
+	s.write("redis-keys.txt", "site:capi: ser-admin\nwallet: ser-evil\n")
+	if s.signed() {
+		t.Fatal("unshown ser-evil content verified against signature")
+	}
+}
