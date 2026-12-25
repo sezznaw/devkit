@@ -836,6 +836,9 @@ func isReadMethod(method string) bool {
 		if w == "Check" && i+1 < len(words) && (words[i+1] == "In" || words[i+1] == "Out") {
 			return false
 		}
+		if i == 0 && w == "Check" {
+			return true
+		}
 		if strictReadVerbs[w] {
 			return true
 		}

@@ -498,3 +498,16 @@ func TestPortsTableRule(t *testing.T) {
 		t.Fatalf("expected clean ports-table, got %+v", fs)
 	}
 }
+
+func TestIsReadMethodLeadingCheckVsWriteVerbs(t *testing.T) {
+	for _, rd := range []string{"CheckUpdate", "CheckAppUpdate", "CheckPayPasswordAllowed", "EgressCheck", "GetUploadURL"} {
+		if !isReadMethod(rd) {
+			t.Errorf("expected %q to be classified as a read method", rd)
+		}
+	}
+	for _, wr := range []string{"CheckIn", "CheckOut", "SendVerifyCode", "SetStatus", "UpdateSiteConfig"} {
+		if isReadMethod(wr) {
+			t.Errorf("expected %q to be classified as a write method", wr)
+		}
+	}
+}
