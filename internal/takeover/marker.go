@@ -17,8 +17,13 @@ const MarkerFile = ".devkit/takeover.json"
 // heartbeat is at most 15 seconds old.
 const MarkerFresh = 5 * time.Second
 
+// MarkerVersion is the schema version of .devkit/takeover.json shared with
+// kit-common's config.TakeoverMarkerVersion.
+const MarkerVersion = 1
+
 // Marker mirrors kit-common's config.TakeoverMarker, key for key.
 type Marker struct {
+	Version   int               `json:"version"`
 	Service   string            `json:"service"`
 	Tag       string            `json:"tag"`
 	Env       string            `json:"env"`
@@ -84,6 +89,9 @@ func processAlive(pid int) bool {
 // WriteMarker writes the marker of serviceDir atomically with a fresh
 // heartbeat.
 func WriteMarker(serviceDir string, m Marker) error {
+	if m.Version == 0 {
+		m.Version = MarkerVersion
+	}
 	m.Heartbeat = time.Now()
 	m.PID = os.Getpid()
 	path := filepath.Join(serviceDir, filepath.FromSlash(MarkerFile))
@@ -94,11 +102,41 @@ func WriteMarker(serviceDir string, m Marker) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	return writeAtomic0600(path, b)
+}
+
+func writeAtomic0600(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // TokenFile holds the ServiceAccount token of the service taken over, beside
@@ -115,11 +153,44 @@ func WriteToken(serviceDir, token string) error {
 		}
 		return nil
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(token+"\n"), 0o600); err != nil {
-		return err
+	return writeAtomic0600(path, []byte(token+"\n"))
+}
+
+// CleanStaleMarker removes a marker (and its ack/token) left behind by a dead
+// takeover process, leaving a live process's marker untouched.
+func CleanStaleMarker(serviceDir string) {
+	path := filepath.Join(serviceDir, filepath.FromSlash(MarkerFile))
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
 	}
-	return os.Rename(tmp, path)
+	var m Marker
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	if m.PID > 0 && !processAlive(m.PID) {
+		RemoveMarker(serviceDir)
+	}
+}
+
+// RemoveOwnedMarker deletes the marker, ack and token only if the marker on
+// disk was written by ownerPID (or is already gone), preventing an aborted
+// second invocation from deleting an active takeover's files.
+func RemoveOwnedMarker(serviceDir string, ownerPID int) bool {
+	path := filepath.Join(serviceDir, filepath.FromSlash(MarkerFile))
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false
+		}
+		return false
+	}
+	var m Marker
+	if err := json.Unmarshal(b, &m); err == nil && m.PID != 0 && m.PID != ownerPID {
+		return false
+	}
+	RemoveMarker(serviceDir)
+	return true
 }
 
 // RemoveMarker deletes the marker; a missing one is fine.

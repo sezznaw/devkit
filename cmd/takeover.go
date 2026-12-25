@@ -143,8 +143,8 @@ var takeoverEnvCmd = &cobra.Command{
 		// The tool runs `ssh takeover@node <service>`; sshd hands that word
 		// over in SSH_ORIGINAL_COMMAND.
 		service := strings.TrimSpace(os.Getenv("SSH_ORIGINAL_COMMAND"))
-		if strings.ContainsAny(service, " ;|&$`") {
-			service = ""
+		if service != "" && service != takeover.AllServices && !takeover.ValidServiceName(service) {
+			return fmt.Errorf("takeover env: invalid service name %q", service)
 		}
 		env, err := takeover.Collect(takeover.CollectOptions{Kubeconfig: takeoverEnvFlags.kubeconfig, Namespaces: takeoverEnvFlags.namespaces, Infra: takeoverEnvFlags.infra, Secrets: takeoverEnvFlags.secrets, Service: service})
 		if err != nil {

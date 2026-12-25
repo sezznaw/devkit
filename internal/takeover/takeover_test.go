@@ -1,9 +1,15 @@
 package takeover
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sampleEnv() *Env {
@@ -180,5 +186,183 @@ func TestPlanWithKeepsPortsByName(t *testing.T) {
 	second.dropPort(prefer["redpanda 9093"])
 	if _, ok := second.Rewrite["10.42.1.99:9093"]; ok {
 		t.Fatal("dropPort left the entry")
+	}
+}
+
+func TestTakeoverMarkerContractMatchesKitCommon(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "takeover_marker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Marker
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal golden marker: %v", err)
+	}
+	if m.Version != MarkerVersion || m.Service != "ser-order" || m.Tag != "alice" || m.Env != "dev" || m.PID != 42424 {
+		t.Fatalf("unexpected golden marker fields: %+v", m)
+	}
+	if m.EnvVars["NACOS_PASSWORD"] != "secret" || m.Rewrite["nacos.infra.svc.cluster.local:8848"] != "127.0.0.1:18848" || m.Services["ser-wallet"] != "127.0.0.1:9100" {
+		t.Fatalf("unexpected golden marker maps: %+v", m)
+	}
+	wantHB, _ := time.Parse(time.RFC3339, "2026-12-24T12:00:00Z")
+	if !m.Heartbeat.Equal(wantHB) {
+		t.Fatalf("heartbeat = %v, want %v", m.Heartbeat, wantHB)
+	}
+	dir := t.TempDir()
+	if err := WriteMarker(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(MarkerFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round Marker
+	if err := json.Unmarshal(written, &round); err != nil {
+		t.Fatal(err)
+	}
+	if round.Version != MarkerVersion || round.PID != os.Getpid() || round.Service != "ser-order" {
+		t.Fatalf("WriteMarker round-trip mismatch: %+v", round)
+	}
+}
+
+func TestValidateSSHTargetAndServiceRejectFlagInjection(t *testing.T) {
+	for _, badTarget := range []string{
+		"",
+		"-oProxyCommand=touch /tmp/pwn",
+		"--option",
+		"takeover@-badhost",
+		"takeover@host with space",
+		"takeover@host;id",
+	} {
+		if err := ValidateSSHTarget(badTarget); err == nil {
+			t.Errorf("accepted unsafe ssh target %q", badTarget)
+		}
+	}
+	for _, goodTarget := range []string{
+		"takeover@10.0.0.5",
+		"sportsbook.dev-takeover",
+		"takeover@[::1]",
+	} {
+		if err := ValidateSSHTarget(goodTarget); err != nil {
+			t.Errorf("rejected valid ssh target %q: %v", goodTarget, err)
+		}
+	}
+	for _, badSvc := range []string{"-oProxyCommand=sh", "../evil", "UPPER", "a;b"} {
+		if ValidServiceName(badSvc) || ValidateServiceArg(badSvc) == nil {
+			t.Errorf("accepted unsafe service name %q", badSvc)
+		}
+	}
+	if err := ValidateServiceArg(""); err != nil {
+		t.Errorf("empty service arg should be valid: %v", err)
+	}
+	if err := ValidateServiceArg(AllServices); err != nil {
+		t.Errorf("AllServices should be valid: %v", err)
+	}
+}
+
+func TestControlSocketPathStaysUnderUnixSunPathLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sock, err := sockPath("ser-finance-admin-api-very-long-service-name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// OpenSSH appends ".XXXXXXXXXXXXXXXX" (17 bytes) during bind(); total must be < 104 bytes.
+	if len(sock)+17 >= 104 {
+		t.Fatalf("control socket path %q (%d bytes + 17 = %d) exceeds macOS 104-byte sun_path limit", sock, len(sock), len(sock)+17)
+	}
+}
+
+func TestRunnerCleanupDoesNotDeleteAnotherProcessMarker(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	svcDir := t.TempDir()
+	markerPath := filepath.Join(svcDir, filepath.FromSlash(MarkerFile))
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate another live process (PID 1 / parent PID) owning the active marker.
+	otherPID := os.Getppid()
+	if otherPID <= 0 || otherPID == os.Getpid() {
+		otherPID = 1
+	}
+	active := Marker{Version: MarkerVersion, Service: "ser-member", Tag: "alice", Env: "dev", PID: otherPID, Heartbeat: time.Now()}
+	b, _ := json.Marshal(active)
+	if err := os.WriteFile(markerPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteToken(svcDir, "live-token"); err != nil {
+		t.Fatal(err)
+	}
+
+	// An aborted second Run (e.g. bad ssh target or early failure before writeMarker)
+	// must NOT delete the running takeover's marker or token.
+	var out bytes.Buffer
+	err := Run(context.Background(), Options{
+		Service:    "ser-member",
+		ServiceDir: svcDir,
+		LocalPort:  8100,
+		Tag:        "alice",
+		SSH:        "-oProxyCommand=evil",
+		Out:        &out,
+	})
+	if err == nil {
+		t.Fatal("expected invalid SSH target error")
+	}
+	r := &Runner{o: Options{Service: "ser-member", ServiceDir: svcDir, Out: &out}}
+	r.cleanup()
+	if RemoveOwnedMarker(svcDir, os.Getpid()) {
+		t.Fatal("RemoveOwnedMarker deleted marker owned by another PID")
+	}
+	if _, serr := os.Stat(markerPath); serr != nil {
+		t.Fatalf("active takeover marker was deleted: %v", serr)
+	}
+	if _, serr := os.Stat(filepath.Join(svcDir, filepath.FromSlash(TokenFile))); serr != nil {
+		t.Fatalf("active takeover token was deleted: %v", serr)
+	}
+}
+
+func TestWriteForwardRecordRecordsNacosAndMiddlewarePorts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Stale dead-PID record should be swept automatically.
+	fwdDir := filepath.Join(home, ".devkit", "forwards")
+	os.MkdirAll(fwdDir, 0o700)
+	os.WriteFile(filepath.Join(fwdDir, "99999999.json"), []byte(`{"pid":99999999,"target":"stale","ports":[18848]}`), 0o600)
+
+	l, err := Plan(sampleEnv(), func(int) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	recPath, ports, err := WriteForwardRecord("takeover@10.0.0.5", l.Forwards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(recPath)
+
+	if _, serr := os.Stat(filepath.Join(fwdDir, "99999999.json")); !os.IsNotExist(serr) {
+		t.Fatal("expected stale dead-PID forward record to be swept")
+	}
+	b, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec ForwardRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.PID != os.Getpid() || rec.Target != "takeover@10.0.0.5" || len(ports) == 0 {
+		t.Fatalf("unexpected forward record: %+v", rec)
+	}
+	hasHTTP, hasGRPC := false, false
+	for _, p := range rec.Ports {
+		if p == 18848 {
+			hasHTTP = true
+		}
+		if p == 19848 {
+			hasGRPC = true
+		}
+	}
+	if !hasHTTP || !hasGRPC {
+		t.Fatalf("expected both Nacos HTTP (18848) and gRPC (19848) ports in forward record, got %v", rec.Ports)
 	}
 }

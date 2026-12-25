@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -38,7 +37,7 @@ devkit.yaml (takeover_ssh), so each project reaches its own environment.`,
 		if target == "" {
 			return fmt.Errorf("no ssh target: run this in a project directory whose devkit.yaml has takeover_ssh (devkit pull writes it from the IDL repository), or set it in ~/.devkit/takeover.yaml, or pass --ssh")
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(context.Background(), takeover.Signals()...)
 		defer stop()
 		// Every backend's credentials; a node whose devkit predates that
 		// answers "*" with an error, and then one service's are shown.
@@ -351,7 +350,7 @@ func howTo(f takeover.Forward) string {
 	case "6379":
 		return "redis-cli -p " + p + " -a <password>"
 	case "8848":
-		return "http://127.0.0.1:" + p + "/nacos  (console; the SDK uses this port and +1000)"
+		return "http://127.0.0.1:" + p + "/nacos  (console; the SDK uses this port and +1000 — set nacos.register: false in conf/local.yaml so your laptop does not register in dev)"
 	case "9093", "9092":
 		return "rpk --brokers 127.0.0.1:" + p
 	case "8333":

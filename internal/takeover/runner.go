@@ -2,7 +2,6 @@ package takeover
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,17 +27,28 @@ type Options struct {
 // SIGINT / SIGTERM. The local service starting and stopping needs no restart
 // of the tool; the tunnel dropping is rebuilt with backoff.
 type Runner struct {
-	o      Options
-	env    *Env
-	layout *Layout
-	tunnel *Tunnel
-	nacos  *Nacos
-	remote int // the node port of the reverse forward
-	active bool
+	o          Options
+	env        *Env
+	layout     *Layout
+	tunnel     *Tunnel
+	nacos      *Nacos
+	remote     int // the node port of the reverse forward
+	active     bool
+	ownsMarker bool
 
 	started   time.Time // when the marker was first written; an ack must be newer
 	ackNoted  string    // the last "not in takeover mode" reason said, to say it once
 	tokenNote string    // the last "no service token" reason said, to say it once
+}
+
+// Signals lists the termination signals takeover and tunnel trap, including
+// SIGHUP (when not ignored) so closing a terminal window cleans up markers and ssh.
+func Signals() []os.Signal {
+	sigs := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
 }
 
 // Run blocks until the context ends or a signal arrives.
@@ -46,8 +56,15 @@ func Run(ctx context.Context, o Options) error {
 	if !validTag(o.Tag) {
 		return fmt.Errorf("takeover: tag %q must match ^[a-z0-9-]{1,32}$ (it defaults to your GitLab user name; pass --tag, or set tag: in ~/.devkit/takeover.yaml)", o.Tag)
 	}
+	if err := ValidateSSHTarget(o.SSH); err != nil {
+		return err
+	}
+	if !ValidServiceName(o.Service) {
+		return fmt.Errorf("takeover: invalid service name %q", o.Service)
+	}
+	CleanStaleMarker(o.ServiceDir)
 	r := &Runner{o: o, started: time.Now().Add(-time.Second)} // a second of slack for the clock of a file system
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, Signals()...)
 	defer stop()
 	defer r.cleanup()
 	if err := r.up(ctx); err != nil {
@@ -169,7 +186,19 @@ func (r *Runner) writeMarker() error {
 		r.say("WARNING: no service token, calls into the environment may be refused (1007): %s", note)
 	}
 	r.tokenNote = r.env.ServiceTokenNote
-	return WriteMarker(r.o.ServiceDir, Marker{Service: r.o.Service, Tag: r.o.Tag, Env: profile, EnvVars: envVars, Rewrite: r.layout.Rewrite, Services: r.layout.Services})
+	if err := WriteMarker(r.o.ServiceDir, Marker{
+		Version:  MarkerVersion,
+		Service:  r.o.Service,
+		Tag:      r.o.Tag,
+		Env:      profile,
+		EnvVars:  envVars,
+		Rewrite:  r.layout.Rewrite,
+		Services: r.layout.Services,
+	}); err != nil {
+		return err
+	}
+	r.ownsMarker = true
+	return nil
 }
 
 // loop is WaitLocal <-> Active with the periodic chores.
@@ -373,10 +402,13 @@ func (r *Runner) reconnect(ctx context.Context) error {
 }
 
 func (r *Runner) cleanup() {
+	hadSession := r.ownsMarker || r.tunnel != nil || r.active
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RemoveMarker(r.o.ServiceDir) // first: it holds credentials and must not outlive us
+		if r.ownsMarker {
+			RemoveOwnedMarker(r.o.ServiceDir, os.Getpid()) // first: it holds credentials and must not outlive us
+		}
 		r.deregister()
 		if r.nacos != nil {
 			r.nacos.Close()
@@ -387,7 +419,9 @@ func (r *Runner) cleanup() {
 	case <-done:
 	case <-time.After(3 * time.Second):
 	}
-	r.say("done; traffic is back on %s's own instances", r.o.Service)
+	if hadSession {
+		r.say("done; traffic is back on %s's own instances", r.o.Service)
+	}
 }
 
 // mergeLocalTakeovers points the services this machine took over as well
@@ -431,6 +465,3 @@ func validTag(tag string) bool {
 	}
 	return true
 }
-
-// ErrNotListening etc. reserved for tests.
-var errStopped = errors.New("stopped")
