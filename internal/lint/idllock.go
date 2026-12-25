@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // IDLLockFile is written by `make gen`: the commit of the IDL checkout the

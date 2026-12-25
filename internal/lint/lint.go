@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/thrift"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 const (

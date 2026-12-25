@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: sezznaw/devkit-registry
+          repository: devkit-infra/devkit-registry
           path: devkit-registry
           persist-credentials: false
       - run: python3 devkit-registry/scripts/check.py

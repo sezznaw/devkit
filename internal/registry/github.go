@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/github"
+	"github.com/devkit-infra/devkit/internal/github"
 )
 
 // GitHub fetches components from a registry repository on GitHub and caches

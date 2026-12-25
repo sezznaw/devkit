@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // IDLChanges is what changed in the Thrift files of the IDL repository,

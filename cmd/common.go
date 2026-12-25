@@ -7,14 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/buildinfo"
-	"github.com/sezznaw/devkit/internal/config"
-	"github.com/sezznaw/devkit/internal/installer"
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/project"
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/ui"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/buildinfo"
+	"github.com/devkit-infra/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/installer"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/project"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // newInstallerAt builds an installer for the service rooted at root.

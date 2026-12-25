@@ -3,7 +3,7 @@ package lint
 import (
 	"fmt"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // checkRespShapes: a response carries data only, gateway or RPC.

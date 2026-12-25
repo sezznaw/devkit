@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // idlServiceRule: the service's IDL is there and has methods. The rules about

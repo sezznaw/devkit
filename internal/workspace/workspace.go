@@ -210,7 +210,7 @@ func ReadGoPrivate(ctx context.Context) (string, error) {
 }
 
 // EnsureGoPrivate makes sure `go env GOPRIVATE` covers pattern (e.g.
-// "github.com/sezznaw") so that `go get` of private modules bypasses the
+// "github.com/devkit-infra") so that `go get` of private modules bypasses the
 // public proxy and checksum database. Only needed for private repositories.
 // Returns true if it changed anything.
 func EnsureGoPrivate(ctx context.Context, pattern string) (bool, error) {
@@ -247,7 +247,7 @@ func EnsureGoPrivate(ctx context.Context, pattern string) (bool, error) {
 }
 
 // OrgPattern reduces a module prefix to the GOPRIVATE pattern for its
-// organisation: "github.com/sezznaw/x" -> "github.com/sezznaw". A bare host
+// organisation: "github.com/devkit-infra/x" -> "github.com/devkit-infra". A bare host
 // is returned unchanged.
 func OrgPattern(modulePrefix string) string {
 	parts := strings.SplitN(strings.Trim(modulePrefix, "/"), "/", 3)

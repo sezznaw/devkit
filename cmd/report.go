@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/report"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/report"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 var reportFlags struct {

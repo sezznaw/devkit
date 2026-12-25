@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/skills"
+	"github.com/devkit-infra/devkit/internal/skills"
 )
 
 func TestSyncAISkillsCopiesRefreshesAndCleans(t *testing.T) {

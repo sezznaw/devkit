@@ -17,7 +17,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/github"
+	"github.com/devkit-infra/devkit/internal/github"
 )
 
 const binaryName = "devkit"

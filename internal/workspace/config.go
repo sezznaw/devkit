@@ -24,7 +24,7 @@ const ConfigFile = "devkit.yaml"
 // cloned for reading, while the library a service really depends on is the
 // CommonModule in the template's go.mod, so offering it misled people into
 // thinking it swaps the library.
-const DefaultCommonRepo = "sezznaw/devkit-common"
+const DefaultCommonRepo = "devkit-infra/devkit-common"
 
 // Config is <workspace>/devkit.yaml.
 type Config struct {

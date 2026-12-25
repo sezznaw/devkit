@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/manifest"
 )
 
 func TestServicesFindsOnlyDevkitDirectories(t *testing.T) {

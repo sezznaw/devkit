@@ -7,8 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/hooks"
-	"github.com/sezznaw/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/hooks"
+	"github.com/devkit-infra/devkit/internal/ui"
 )
 
 var hooksFlags struct {

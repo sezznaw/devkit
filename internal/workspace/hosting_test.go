@@ -4,7 +4,7 @@ import "testing"
 
 func TestParseRepo(t *testing.T) {
 	cases := []struct{ ref, host, path string }{
-		{"sezznaw/idl", "github.com", "sezznaw/idl"},
+		{"devkit-infra/idl", "github.com", "devkit-infra/idl"},
 		{"https://gitlab.corp.com/indie-game/sub/idl.git", "gitlab.corp.com", "indie-game/sub/idl"},
 		{"git@gitlab.corp.com:indie-game/idl.git", "gitlab.corp.com", "indie-game/idl"},
 		{"ssh://git@gitlab.corp.com:2222/indie-game/idl.git", "gitlab.corp.com", "indie-game/idl"},
@@ -25,13 +25,13 @@ func TestParseRepo(t *testing.T) {
 
 func TestDetectCI(t *testing.T) {
 	cases := []struct{ module, idl, want string }{
-		{"github.com/sezznaw/order", "", CIGitHub},
+		{"github.com/devkit-infra/order", "", CIGitHub},
 		{"gitlab.corp.com/indie-game/user", "", CIGitLab},
 		{"indie-game/user", "", CIBoth},                                         // nothing known yet
 		{"indie-game/user", "git@gitlab.corp.com:indie-game/idl.git", CIGitLab}, // IDL host decides
-		{"indie-game/user", "sezznaw/idl", CIGitHub},
-		{"git.corp.com/x/user", "", CIBoth},                 // unknown platform
-		{"gitlab.corp.com/x/user", "sezznaw/idl", CIGitLab}, // module wins over IDL
+		{"indie-game/user", "devkit-infra/idl", CIGitHub},
+		{"git.corp.com/x/user", "", CIBoth},                      // unknown platform
+		{"gitlab.corp.com/x/user", "devkit-infra/idl", CIGitLab}, // module wins over IDL
 	}
 	for _, c := range cases {
 		if got := DetectCI(c.module, c.idl, ""); got != c.want {

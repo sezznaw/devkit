@@ -9,7 +9,7 @@
 //	DEVKIT_REGISTRY_DIR     a local checkout of the registry; when set, GitHub is not used
 //	DEVKIT_REPO             "owner/repo" publishing devkit releases (for self-update)
 //	DEVKIT_WORKSPACE_DIR    fallback workspace directory for `devkit ngs`
-//	DEVKIT_MODULE_PREFIX    fallback module prefix, e.g. github.com/sezznaw
+//	DEVKIT_MODULE_PREFIX    fallback module prefix, e.g. github.com/devkit-infra
 //	DEVKIT_IDL_REPO         fallback "owner/repo" (or local path) of the Thrift IDL repository
 //	DEVKIT_COMMON_REPO      fallback "owner/repo" of the shared common library
 package config
@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -27,9 +28,15 @@ const (
 	DirName = ".devkit"
 	// DefaultRegistryRepo / DefaultDevkitRepo are where the templates and devkit
 	// itself live (GitHub); a config.yaml can override them for a fork.
-	DefaultRegistryRepo = "sezznaw/devkit-registry"
-	DefaultDevkitRepo   = "sezznaw/devkit"
+	DefaultRegistryRepo = "devkit-infra/devkit-registry"
+	DefaultDevkitRepo   = "devkit-infra/devkit"
 	FileName            = "config.yaml"
+
+	// Pre-organisation repository slugs written by install.sh before the
+	// repositories moved from sezznaw/* to devkit-infra/*.
+	legacyRegistryRepo = "sezznaw/devkit-registry"
+	legacyDevkitRepo   = "sezznaw/devkit"
+	legacyCommonRepo   = "sezznaw/devkit-common"
 )
 
 type Config struct {
@@ -104,6 +111,9 @@ func LoadFile() (*Config, error) {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, fmt.Errorf("parse config %s: %w", p, err)
 		}
+		if cfg.migrateLegacyOwner() {
+			_ = Save(cfg)
+		}
 	}
 	if cfg.RegistryRepo == "" {
 		cfg.RegistryRepo = DefaultRegistryRepo
@@ -112,6 +122,26 @@ func LoadFile() (*Config, error) {
 		cfg.DevkitRepo = DefaultDevkitRepo
 	}
 	return cfg, nil
+}
+
+// migrateLegacyOwner upgrades config values seeded before the framework
+// moved from the personal sezznaw/* repositories to devkit-infra/*. Custom
+// fork overrides are left untouched.
+func (c *Config) migrateLegacyOwner() bool {
+	changed := false
+	if strings.EqualFold(strings.TrimSpace(c.RegistryRepo), legacyRegistryRepo) && !strings.EqualFold(DefaultRegistryRepo, legacyRegistryRepo) {
+		c.RegistryRepo = DefaultRegistryRepo
+		changed = true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.DevkitRepo), legacyDevkitRepo) && !strings.EqualFold(DefaultDevkitRepo, legacyDevkitRepo) {
+		c.DevkitRepo = DefaultDevkitRepo
+		changed = true
+	}
+	if strings.EqualFold(strings.TrimSpace(c.CommonRepo), legacyCommonRepo) {
+		c.CommonRepo = ""
+		changed = true
+	}
+	return changed
 }
 
 // Load reads the config file (missing file is not an error) and applies env overrides.

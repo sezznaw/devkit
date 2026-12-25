@@ -48,7 +48,7 @@ jobs:
           path: devkit
       - uses: actions/checkout@v4
         with:
-          repository: sezznaw/devkit-registry
+          repository: devkit-infra/devkit-registry
           path: devkit-registry
       - uses: actions/setup-go@v5
         with:

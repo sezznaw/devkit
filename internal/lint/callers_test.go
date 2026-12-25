@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 func TestCheckCallers(t *testing.T) {

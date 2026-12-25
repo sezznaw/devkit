@@ -6,11 +6,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/buildinfo"
-	"github.com/sezznaw/devkit/internal/config"
-	"github.com/sezznaw/devkit/internal/github"
-	"github.com/sezznaw/devkit/internal/selfupdate"
-	"github.com/sezznaw/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/buildinfo"
+	"github.com/devkit-infra/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/github"
+	"github.com/devkit-infra/devkit/internal/selfupdate"
+	"github.com/devkit-infra/devkit/internal/ui"
 )
 
 // selfUpdateTimeout bounds each request of self-update, the archive download

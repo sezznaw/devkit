@@ -1,18 +1,18 @@
 #!/bin/sh
 # devkit installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/sezznaw/devkit/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/devkit-infra/devkit/main/install.sh | sh
 #
 # Environment variables:
 #   GITHUB_TOKEN     required only if the repository is private
-#   GITHUB_REPO      default sezznaw/devkit
+#   GITHUB_REPO      default devkit-infra/devkit
 #   DEVKIT_VERSION   default: latest release tag (e.g. v0.3.0)
 #   INSTALL_DIR      default /usr/local/bin (falls back to ~/.local/bin if not writable)
-#   REGISTRY_REPO    default sezznaw/devkit-registry (written to the initial config)
+#   REGISTRY_REPO    default devkit-infra/devkit-registry (written to the initial config)
 set -eu
 
-GITHUB_REPO="${GITHUB_REPO:-sezznaw/devkit}"
-REGISTRY_REPO="${REGISTRY_REPO:-sezznaw/devkit-registry}"
+GITHUB_REPO="${GITHUB_REPO:-devkit-infra/devkit}"
+REGISTRY_REPO="${REGISTRY_REPO:-devkit-infra/devkit-registry}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 API="https://api.github.com/repos/$GITHUB_REPO"
 

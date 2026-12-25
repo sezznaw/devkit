@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 const anonMemberIDL = `namespace go ser_member

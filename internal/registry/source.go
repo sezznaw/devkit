@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/sezznaw/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/config"
 )
 
 // Source is where components come from: the company GitHub or a local checkout.

@@ -8,10 +8,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/gitlab"
-	"github.com/sezznaw/devkit/internal/hosts"
-	"github.com/sezznaw/devkit/internal/ui"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/gitlab"
+	"github.com/devkit-infra/devkit/internal/hosts"
+	"github.com/devkit-infra/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 var authFlags struct{ tokenStdin bool }

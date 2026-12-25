@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/project"
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/render"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/project"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/render"
 )
 
 type Installer struct {

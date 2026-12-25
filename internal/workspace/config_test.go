@@ -128,14 +128,14 @@ func TestFindSkipsTheIDLRepository(t *testing.T) {
 
 func TestWriteTemplateIsLoadableAndPrefilled(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteTemplate(dir, &Config{IdlRepo: "sezznaw/shop-idl", CommonRepo: "someone/fork"}); err != nil {
+	if err := WriteTemplate(dir, &Config{IdlRepo: "devkit-infra/shop-idl", CommonRepo: "someone/fork"}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := LoadConfig(dir)
 	if err != nil {
 		t.Fatalf("template must be valid YAML: %v", err)
 	}
-	if cfg.ModulePrefix != "" || cfg.IdlRepo != "sezznaw/shop-idl" || cfg.GoPrivate {
+	if cfg.ModulePrefix != "" || cfg.IdlRepo != "devkit-infra/shop-idl" || cfg.GoPrivate {
 		t.Errorf("unexpected template values: %+v", cfg)
 	}
 	// The common library is fixed; the template must not offer it as a setting.

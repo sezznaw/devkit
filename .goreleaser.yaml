@@ -19,10 +19,10 @@ builds:
     goarch: [amd64, arm64]
     ldflags:
       - -s -w
-      - -X github.com/sezznaw/devkit/internal/buildinfo.Version={{.Version}}
-      - -X github.com/sezznaw/devkit/internal/buildinfo.Commit={{.ShortCommit}}
-      - -X github.com/sezznaw/devkit/internal/buildinfo.Date={{.Date}}
-      - -X github.com/sezznaw/devkit/internal/buildinfo.Repo=sezznaw/devkit
+      - -X github.com/devkit-infra/devkit/internal/buildinfo.Version={{.Version}}
+      - -X github.com/devkit-infra/devkit/internal/buildinfo.Commit={{.ShortCommit}}
+      - -X github.com/devkit-infra/devkit/internal/buildinfo.Date={{.Date}}
+      - -X github.com/devkit-infra/devkit/internal/buildinfo.Repo=devkit-infra/devkit
 
 archives:
   - formats: [tar.gz]
@@ -33,7 +33,7 @@ checksum:
 
 release:
   github:
-    owner: sezznaw
+    owner: devkit-infra
     name: devkit
 
 changelog:

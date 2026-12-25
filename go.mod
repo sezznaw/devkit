@@ -1,4 +1,4 @@
-module github.com/sezznaw/devkit
+module github.com/devkit-infra/devkit
 
 go 1.26.0
 

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/skills"
+	"github.com/devkit-infra/devkit/internal/skills"
 )
 
 // AISkillsSource is where a project keeps its own skills: one directory per

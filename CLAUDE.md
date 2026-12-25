@@ -10,7 +10,7 @@ HTTP API service) produces a complete runnable service with all tools installed.
 configuration; `devkit.yaml` in the project directory is optional. `devkit update` later upgrades the scaffolding. Templates
 live in a separate git repo, `devkit-registry` (sibling checkout at
 `../devkit-registry`), fetched from GitHub; shared runtime code is the Go
-module `github.com/sezznaw/devkit-common` (GitHub repo `sezznaw/devkit-common`,
+module `github.com/devkit-infra/devkit-common` (GitHub repo `devkit-infra/devkit-common`,
 sibling checkout at `../devkit-common` (renamed from `../common` on 2026-10-08, so the local directory name now matches the
 repo name).
 
@@ -37,7 +37,7 @@ common library); the original self-hosted-git design was dropped on 2026-09-19. 
 repositories may be on any git server: `idl_repo` takes any git URL, and `auth` / `pull` speak
 GitLab.
 
-The GitHub owner `sezznaw` is baked into go.mod, Makefile, goreleaser,
+The GitHub owner `devkit-infra` is baked into go.mod, Makefile, goreleaser,
 install.sh, buildinfo and every import. It is the real owner, not a
 placeholder. `scripts/set-org.sh <owner>` exists only for someone forking the
 project; never change the owner piecemeal.
@@ -346,8 +346,8 @@ makes `devkit update --check` report the component as modified.
 Full ngs e2e without GitHub needs three fakes: a local registry
 (`DEVKIT_REGISTRY_DIR`), a bare git repo as `idl_repo` (any local path is
 cloned as-is), and a file-based Go module proxy serving
-`github.com/sezznaw/devkit-common` (`GOPROXY=file://...,https://proxy.golang.org,direct
-GONOSUMDB=github.com/sezznaw GONOPROXY=none`) so the generated service's
+`github.com/devkit-infra/devkit-common` (`GOPROXY=file://...,https://proxy.golang.org,direct
+GONOSUMDB=github.com/devkit-infra GONOPROXY=none`) so the generated service's
 `go mod tidy` resolves. `kitex` and `thriftgo` must be on `PATH` for
 `make gen`; the generated `main.go` cannot compile without `kitex_gen/`.
 A true fresh-machine run (PATH without go, empty HOME) exercises the Go

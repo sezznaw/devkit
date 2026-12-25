@@ -11,15 +11,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/config"
-	"github.com/sezznaw/devkit/internal/deps"
-	"github.com/sezznaw/devkit/internal/installer"
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/project"
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/render"
-	"github.com/sezznaw/devkit/internal/ui"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/deps"
+	"github.com/devkit-infra/devkit/internal/installer"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/project"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/render"
+	"github.com/devkit-infra/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // The registry component that produces a whole service project.
@@ -75,7 +75,7 @@ project settings live in devkit.yaml there (created on the first run):
 module_prefix (default: <directory name>) and idl_repo (default: a local idl/
 git repository).`,
 	Example: `  devkit ngs order
-  devkit ngs order-item --module github.com/sezznaw/order-item
+  devkit ngs order-item --module github.com/devkit-infra/order-item
   devkit ngs order --set Port=9000 --skip-common`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {

@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/render"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/render"
 )
 
 // NewSuffix is appended to the incoming version of a file that devkit refused

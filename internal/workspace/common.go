@@ -23,6 +23,10 @@ const LibDir = "lib"
 // legacyCommonDir is where the checkout was until devkit 0.2.1.
 const legacyCommonDir = "common"
 
+// legacyCommonRepo is the personal repository slug used before moving to the
+// devkit-infra GitHub organisation.
+const legacyCommonRepo = "sezznaw/devkit-common"
+
 // MigrateCommonDir renames <project>/common to <project>/kit-common when it is
 // the checkout of the shared library that an earlier devkit put there. A
 // rename keeps everything in it, local changes included. A common/ that is
@@ -49,7 +53,11 @@ func IsLegacyCommon(ctx context.Context, project, url string) bool {
 		return false
 	}
 	out, err := git(ctx, old, "", "remote", "get-url", "origin")
-	return err == nil && sameRepo(strings.TrimSpace(out), url)
+	if err != nil {
+		return false
+	}
+	cur := strings.TrimSpace(out)
+	return sameRepo(cur, url) || (sameRepo(url, DefaultCommonRepo) && sameRepo(cur, legacyCommonRepo))
 }
 
 // sameRepo compares two addresses of a repository by owner and name, so that
@@ -92,6 +100,14 @@ func (s CommonState) InLine() bool { return !s.Dirty && !s.Unpushed && s.Version
 // differ from everyone else's.
 func SyncCommon(ctx context.Context, dir, url, version, token, tokenHost string, log func(string, ...any)) (CommonState, error) {
 	st := CommonState{Dir: dir, Want: version}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		if out, rerr := git(ctx, dir, "", "remote", "get-url", "origin"); rerr == nil {
+			cur := strings.TrimSpace(out)
+			if sameRepo(url, DefaultCommonRepo) && sameRepo(cur, legacyCommonRepo) && !sameRepo(cur, url) {
+				_, _ = git(ctx, dir, "", "remote", "set-url", "origin", url)
+			}
+		}
+	}
 	if err := EnsureRepo(ctx, dir, url, token, tokenHost, func(string, ...any) {}); err != nil {
 		return st, err
 	}

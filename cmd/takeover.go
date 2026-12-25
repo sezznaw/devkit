@@ -14,11 +14,11 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sezznaw/devkit/internal/config"
-	"github.com/sezznaw/devkit/internal/hosts"
-	"github.com/sezznaw/devkit/internal/project"
-	"github.com/sezznaw/devkit/internal/takeover"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/hosts"
+	"github.com/devkit-infra/devkit/internal/project"
+	"github.com/devkit-infra/devkit/internal/takeover"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 var takeoverFlags struct {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/config"
 )
 
 var configCmd = &cobra.Command{

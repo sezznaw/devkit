@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/manifest"
 )
 
 // FindRoot walks up from dir looking for a devkit manifest. It returns the

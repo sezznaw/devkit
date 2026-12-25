@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // thrift.Parse 要认出返回类型带包名或是容器的方法：以前 `common.Empty X(...)`、`list<Item> X(...)` 整行被跳过，

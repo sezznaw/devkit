@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/hosts"
+	"github.com/devkit-infra/devkit/internal/hosts"
 )
 
 // toolsRoots: one service per template, so a project with RPC services and

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // 规则 rpc-uid-from-ctx：玩家网关调得到的 RPC 方法，不能按请求体里的 uid 办事。

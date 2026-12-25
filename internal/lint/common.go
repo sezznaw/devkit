@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/manifest"
 )
 
 // checkCommonVersion: the common library's version in go.mod is the team's

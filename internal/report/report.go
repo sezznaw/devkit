@@ -23,8 +23,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // DefaultCheckTimeout bounds a single `make lint` or `make test` execution.

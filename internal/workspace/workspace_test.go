@@ -11,8 +11,8 @@ import (
 
 func TestRepoURL(t *testing.T) {
 	cases := map[string]string{
-		"sezznaw/idl":            "https://github.com/sezznaw/idl.git",
-		"/sezznaw/idl/":          "/sezznaw/idl/",
+		"devkit-infra/idl":       "https://github.com/devkit-infra/idl.git",
+		"/devkit-infra/idl/":     "/devkit-infra/idl/",
 		"https://x.com/a/b.git":  "https://x.com/a/b.git",
 		"git@github.com:a/b.git": "git@github.com:a/b.git",
 		"./local":                "./local",
@@ -67,7 +67,7 @@ func TestEnsureRepoCloneThenPull(t *testing.T) {
 }
 
 func TestOrgPattern(t *testing.T) {
-	if OrgPattern("github.com/sezznaw") != "github.com/sezznaw" || OrgPattern("github.com/sezznaw/sub/") != "github.com/sezznaw" || OrgPattern("x") != "x" {
+	if OrgPattern("github.com/devkit-infra") != "github.com/devkit-infra" || OrgPattern("github.com/devkit-infra/sub/") != "github.com/devkit-infra" || OrgPattern("x") != "x" {
 		t.Fatal("OrgPattern")
 	}
 	if got := RepoURL("ghe.corp.com", "a/b"); got != "https://ghe.corp.com/a/b.git" {
@@ -115,8 +115,8 @@ func TestTokenIsOnlySentToItsOwnHost(t *testing.T) {
 		url, host string
 		want      bool
 	}{
-		{"https://github.com/sezznaw/idl.git", "", true},
-		{"https://github.com/sezznaw/idl.git", "github.com", true},
+		{"https://github.com/devkit-infra/idl.git", "", true},
+		{"https://github.com/devkit-infra/idl.git", "github.com", true},
 		{"https://ghe.corp.com/a/b.git", "https://ghe.corp.com/", true},
 		{"https://gitlab.corp.com/a/b.git", "", false},
 		{"https://github.com.evil.io/a/b.git", "", false},

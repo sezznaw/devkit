@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/github"
+	"github.com/devkit-infra/devkit/internal/github"
 )
 
 func tarGz(t *testing.T, name, body string) []byte {
@@ -80,7 +80,7 @@ func TestApplyReplacesBinary(t *testing.T) {
 	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	u := &Updater{Client: clientFor(srv), Repo: "sezznaw/devkit", Current: "v1.0.0", Target: target, Log: func(string, ...any) {}}
+	u := &Updater{Client: clientFor(srv), Repo: "devkit-infra/devkit", Current: "v1.0.0", Target: target, Log: func(string, ...any) {}}
 
 	latest, err := u.Latest(context.Background())
 	if err != nil || latest != "v1.1.0" {
@@ -113,7 +113,7 @@ func TestApplyReportsProgress(t *testing.T) {
 	os.WriteFile(target, []byte("OLD"), 0o755)
 	var gotTotal int64
 	var gotLabel string
-	u := &Updater{Client: clientFor(srv), Repo: "sezznaw/devkit", Target: target, Log: func(string, ...any) {},
+	u := &Updater{Client: clientFor(srv), Repo: "devkit-infra/devkit", Target: target, Log: func(string, ...any) {},
 		Progress: func(r io.Reader, total int64, label string) io.Reader {
 			gotTotal, gotLabel = total, label
 			return r
@@ -137,7 +137,7 @@ func TestApplyRejectsBadChecksum(t *testing.T) {
 
 	target := filepath.Join(t.TempDir(), "devkit")
 	os.WriteFile(target, []byte("OLD"), 0o755)
-	u := &Updater{Client: clientFor(srv), Repo: "sezznaw/devkit", Target: target, Log: func(string, ...any) {}}
+	u := &Updater{Client: clientFor(srv), Repo: "devkit-infra/devkit", Target: target, Log: func(string, ...any) {}}
 	if _, err := u.Apply(context.Background(), "v1.1.0"); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected checksum error, got %v", err)
 	}

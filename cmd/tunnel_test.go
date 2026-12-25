@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/takeover"
+	"github.com/devkit-infra/devkit/internal/takeover"
 )
 
 // TestPrintTunnelPerService: what every service shares is printed once,

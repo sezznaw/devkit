@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sezznaw/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/config"
 )
 
 const File = "hosts.yaml"

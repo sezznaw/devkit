@@ -20,7 +20,7 @@ tool at the project's AGENTS.md. Starting a new project is below.
 **1. Install**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sezznaw/devkit/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/devkit-infra/devkit/main/install.sh | sh
 ```
 
 The binary goes to `/usr/local/bin`, or to `~/.local/bin` when that is not
@@ -40,7 +40,7 @@ devkit ngs order
 No configuration is needed. With nothing set, the service's Go module is
 `shop/order` (directory name + service name), the project's shared IDL lives
 in a local git repository `./idl`. The common library is always
-`sezznaw/devkit-common`; a copy is cloned to `./kit-common` for reading.
+`devkit-infra/devkit-common`; a copy is cloned to `./kit-common` for reading.
 
 ```
 devkit ngs order
@@ -143,7 +143,7 @@ then put `<url>` into `idl_repo` so teammates get the same IDLs. The shared
 **The common library is part of your project.** `ngs` and `devkit update`
 keep `kit-common/` checked out at the team's released version and maintain a
 `go.work` next to it that lists `kit-common/` and every service. The Go tools and
-the IDE then resolve `github.com/sezznaw/devkit-common` to that directory, so
+the IDE then resolve `github.com/devkit-infra/devkit-common` to that directory, so
 "go to definition" opens code inside your project instead of the read-only
 module cache. Because `kit-common/` holds exactly the release your services pin,
 what you build locally is what CI builds; `go.work` exists only on your
@@ -572,7 +572,7 @@ left to the project's own shared code. Pick another name, for example
 **`kitex: command not found` in a new terminal**
 Source the env file as shown above, or run `devkit doctor`.
 
-**`go: module github.com/sezznaw/devkit-common: ... 404` during `go mod tidy`**
+**`go: module github.com/devkit-infra/devkit-common: ... 404` during `go mod tidy`**
 The repositories are private. Uncomment `go_private: true` in `devkit.yaml`
 and make sure git can log in to GitHub (SSH key, `gh auth login`, or a
 `~/.netrc` entry with a token).
@@ -629,6 +629,6 @@ runs goreleaser with least-privilege permissions to publish
 `self-update` download. Still wait for `ci` on `main` to be green before
 tagging, since release tags are never moved.
 
-Forking: the GitHub owner `sezznaw` appears in the module path, `install.sh`,
+Forking: the GitHub owner `devkit-infra` appears in the module path, `install.sh`,
 the release configuration and the default registry. `scripts/set-org.sh
 <your-github-owner>` rewrites all of them.

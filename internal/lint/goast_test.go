@@ -203,10 +203,10 @@ func TestRegistrySignedSkipsWhenNoGrantsDeclared(t *testing.T) {
 func TestCommonVersionDetectsReplaceDirective(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
-	uidWrite(t, filepath.Join(root, ".devkit", "manifest.json"), `{"schema":1,"components":{"kitex-service":{"version":"1.0.0","vars":{"Service":"svc","CommonModule":"github.com/sezznaw/devkit-common","CommonVersion":"v0.83.1"}}}}`)
+	uidWrite(t, filepath.Join(root, ".devkit", "manifest.json"), `{"schema":1,"components":{"kitex-service":{"version":"1.0.0","vars":{"Service":"svc","CommonModule":"github.com/devkit-infra/devkit-common","CommonVersion":"v0.83.1"}}}}`)
 	for _, mod := range []string{
-		"module x\n\ngo 1.26\n\nrequire github.com/sezznaw/devkit-common v0.83.1\n\nreplace github.com/sezznaw/devkit-common => github.com/someone/devkit-common v0.1.0\n",
-		"module x\n\ngo 1.26\n\nrequire github.com/sezznaw/devkit-common v0.83.1\n\nreplace (\n\tgithub.com/sezznaw/devkit-common v0.83.1 => ../devkit-common\n)\n",
+		"module x\n\ngo 1.26\n\nrequire github.com/devkit-infra/devkit-common v0.83.1\n\nreplace github.com/devkit-infra/devkit-common => github.com/someone/devkit-common v0.1.0\n",
+		"module x\n\ngo 1.26\n\nrequire github.com/devkit-infra/devkit-common v0.83.1\n\nreplace (\n\tgithub.com/devkit-infra/devkit-common v0.83.1 => ../devkit-common\n)\n",
 	} {
 		uidWrite(t, filepath.Join(root, "go.mod"), mod)
 		fs, err := Run(Options{Root: root})

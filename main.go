@@ -6,7 +6,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sezznaw/devkit/cmd"
+	"github.com/devkit-infra/devkit/cmd"
 )
 
 func main() {

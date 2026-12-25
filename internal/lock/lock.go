@@ -17,7 +17,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/manifest"
 )
 
 // Generated directories: everything inside is locked.

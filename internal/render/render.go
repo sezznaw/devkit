@@ -18,7 +18,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/sezznaw/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/manifest"
 )
 
 const tmplSuffix = ".tmpl"

@@ -9,7 +9,7 @@
 **1. 安装**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sezznaw/devkit/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/devkit-infra/devkit/main/install.sh | sh
 ```
 
 二进制装到 `/usr/local/bin`；那里不可写时装到 `~/.local/bin`，这时安装脚本会替你把这个目录加进 PATH（在 `~/.zshrc`，bash 则是 `~/.bashrc` / `~/.bash_profile`，加一行 source `~/.devkit/env`）。开个新 shell，或在当前 shell 里执行 `. "$HOME/.devkit/env"`。
@@ -23,7 +23,7 @@ mkdir -p ~/work/shop && cd ~/work/shop
 devkit ngs order
 ```
 
-不需要任何配置。什么都不设置时，服务的 Go module 是 `shop/order`（目录名 + 服务名），项目共用的 IDL 放在本地 git 仓库 `./idl` 里。公共库固定是 `sezznaw/devkit-common`，会 clone 一份到 `./kit-common` 供阅读。
+不需要任何配置。什么都不设置时，服务的 Go module 是 `shop/order`（目录名 + 服务名），项目共用的 IDL 放在本地 git 仓库 `./idl` 里。公共库固定是 `devkit-infra/devkit-common`，会 clone 一份到 `./kit-common` 供阅读。
 
 ```
 devkit ngs order
@@ -117,7 +117,7 @@ idl_repo: "git@gitlab.yourcompany.com:shop/idl.git"     # 或 GitHub 上的 owne
     Dockerfile
 ```
 
-**kit-common 库是你项目的一部分。** `ngs` 和 `devkit update` 会让 `kit-common/` 始终检出团队当前发布的版本，并在旁边维护一个 `go.work`，其中列出 `kit-common/` 和每个服务。Go 工具和 IDE 因此会把 `github.com/sezznaw/devkit-common` 解析到这个目录，"跳转到定义"打开的是你项目里的代码，而不是只读的模块缓存。由于 `kit-common/` 里正好是你的服务锁定的那个发布版本，你本地编出来的和 CI 编出来的完全一致；`go.work` 只存在于你的机器上，CI 和 Docker 构建都看不到它。如果你的 IDE 只打开了单个服务而没有识别到它，请改为打开项目目录。
+**kit-common 库是你项目的一部分。** `ngs` 和 `devkit update` 会让 `kit-common/` 始终检出团队当前发布的版本，并在旁边维护一个 `go.work`，其中列出 `kit-common/` 和每个服务。Go 工具和 IDE 因此会把 `github.com/devkit-infra/devkit-common` 解析到这个目录，"跳转到定义"打开的是你项目里的代码，而不是只读的模块缓存。由于 `kit-common/` 里正好是你的服务锁定的那个发布版本，你本地编出来的和 CI 编出来的完全一致；`go.work` 只存在于你的机器上，CI 和 Docker 构建都看不到它。如果你的 IDE 只打开了单个服务而没有识别到它，请改为打开项目目录。
 
 目录叫 `kit-common/`，是因为项目通常有自己的 `common`，那个名字留给你。用旧版 devkit 创建的项目，共享库检出在 `common/` 里：下一次 `devkit update`（或 `ngs` / `nas`）会把它连同里面的全部内容改名为 `kit-common/`，并重写 `go.work`。不是共享库检出的 `common/` 永远不会被碰。
 
@@ -305,7 +305,7 @@ your own files are never rewritten; you may want to:
 **新开终端里 `kitex: command not found`**
 按上面的方法加载 env 文件，或执行 `devkit doctor`。
 
-**`go mod tidy` 时出现 `go: module github.com/sezznaw/devkit-common: ... 404`**
+**`go mod tidy` 时出现 `go: module github.com/devkit-infra/devkit-common: ... 404`**
 仓库是私有的。取消 `devkit.yaml` 里 `go_private: true` 的注释，并确保 git 能登录 GitHub（SSH key、`gh auth login`，或 `~/.netrc` 里配置 token）。
 
 **`github: GET ...: 404` 或 `401`**
@@ -344,4 +344,4 @@ export DEVKIT_REGISTRY_DIR=$PWD/../devkit-registry    # 使用本地模板
 
 推送 `vX.Y.Z` tag：GitHub Actions 先在该标签提交上完整运行 `ci.yml`（单测、`go vet`、`govulncheck` 与端到端测试），通过后才在最小写权限下运行 goreleaser 发布 `devkit_<os>_<arch>.tar.gz` 和 `checksums.txt`，供 `install.sh` 和 `self-update` 下载。打 tag 之前仍应先等 `main` 上的 `ci` 变绿，已打的 tag 从不移动。
 
-如果要 fork：GitHub 所有者 `sezznaw` 出现在 module 路径、`install.sh`、发布配置和默认 registry 里，`scripts/set-org.sh <你的GitHub用户名或组织名>` 可以一次性全部改掉。
+如果要 fork：GitHub 所有者 `devkit-infra` 出现在 module 路径、`install.sh`、发布配置和默认 registry 里，`scripts/set-org.sh <你的GitHub用户名或组织名>` 可以一次性全部改掉。

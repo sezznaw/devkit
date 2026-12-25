@@ -54,3 +54,45 @@ func TestLoadFileIgnoresEnvOverridesOnSave(t *testing.T) {
 		t.Fatalf("unexpected effective config: %+v", eff)
 	}
 }
+
+func TestLoadFileMigratesLegacyPersonalOwner(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	p, err := Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := "registry_repo: sezznaw/devkit-registry\ndevkit_repo: sezznaw/devkit\ncommon_repo: sezznaw/devkit-common\n"
+	if err := os.WriteFile(p, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RegistryRepo != DefaultRegistryRepo || cfg.DevkitRepo != DefaultDevkitRepo || cfg.CommonRepo != "" {
+		t.Fatalf("legacy owner was not migrated: %+v", cfg)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sezznaw/") {
+		t.Fatalf("persisted config still contains legacy owner:\n%s", raw)
+	}
+
+	// Custom fork overrides are never rewritten.
+	fork := "registry_repo: acme-inc/devkit-registry\ndevkit_repo: acme-inc/devkit\n"
+	if err := os.WriteFile(p, []byte(fork), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := LoadFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.RegistryRepo != "acme-inc/devkit-registry" || cfg2.DevkitRepo != "acme-inc/devkit" {
+		t.Fatalf("fork config was unexpectedly rewritten: %+v", cfg2)
+	}
+}

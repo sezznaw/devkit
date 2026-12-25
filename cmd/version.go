@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/buildinfo"
+	"github.com/devkit-infra/devkit/internal/buildinfo"
 )
 
 var versionCmd = &cobra.Command{

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/registry"
 )
 
 const testPass = "correct horse battery"

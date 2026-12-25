@@ -22,7 +22,7 @@ func TestClientFallsBackAnonymouslyOnStaleToken401(t *testing.T) {
 	defer publicSrv.Close()
 
 	c := NewWithBase(publicSrv.URL, publicSrv.URL, "ghp_expired_token")
-	got, err := c.RawFile(context.Background(), "sezznaw/devkit-registry", "registry.json", "main")
+	got, err := c.RawFile(context.Background(), "devkit-infra/devkit-registry", "registry.json", "main")
 	if err != nil {
 		t.Fatalf("expected anonymous fallback on public repo, got %v", err)
 	}
@@ -41,7 +41,7 @@ func TestClientFallsBackAnonymouslyOnStaleToken401(t *testing.T) {
 	defer privateSrv.Close()
 
 	priv := NewWithBase(privateSrv.URL, privateSrv.URL, "ghp_expired_token")
-	_, err = priv.RawFile(context.Background(), "sezznaw/private-registry", "registry.json", "main")
+	_, err = priv.RawFile(context.Background(), "devkit-infra/private-registry", "registry.json", "main")
 	if err == nil || !strings.Contains(err.Error(), "devkit config set github_token") {
 		t.Fatalf("expected actionable 401 guidance, got %v", err)
 	}

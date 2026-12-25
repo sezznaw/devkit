@@ -112,7 +112,7 @@ func TestMigrateCommonDir(t *testing.T) {
 	src := commonRepo(t)
 	ctx := context.Background()
 	quiet := func(string, ...any) {}
-	const url = "https://github.com/sezznaw/devkit-common.git"
+	const url = "https://github.com/devkit-infra/devkit-common.git"
 	setOrigin := func(dir, to string) {
 		if out, err := exec.Command("git", "-C", dir, "remote", "set-url", "origin", to).CombinedOutput(); err != nil {
 			t.Fatalf("set-url: %v\n%s", err, out)
@@ -124,6 +124,12 @@ func TestMigrateCommonDir(t *testing.T) {
 	old := filepath.Join(project, "common")
 	if _, err := SyncCommon(ctx, old, src, "v0.1.0", "", "", quiet); err != nil {
 		t.Fatal(err)
+	}
+	// Both the current devkit-infra slug and the legacy personal sezznaw slug
+	// in common/ are recognised as the shared library checkout.
+	setOrigin(old, "git@github.com:devkit-infra/devkit-common")
+	if !IsLegacyCommon(ctx, project, url) {
+		t.Fatal("a clone of devkit-infra/devkit-common in common/ must be recognised")
 	}
 	setOrigin(old, "git@github.com:Sezznaw/devkit-common")
 	os.WriteFile(filepath.Join(old, "lib.go"), []byte("package lib // my change\n"), 0o644)
@@ -181,7 +187,7 @@ func TestGoWorkListsTheProjectsOwnCommon(t *testing.T) {
 		return string(b)
 	}
 	user := mod("user", "game/user")
-	mod(CommonDir, "github.com/sezznaw/devkit-common")
+	mod(CommonDir, "github.com/devkit-infra/devkit-common")
 
 	// A common/ without go.mod is a directory of files, not a module.
 	os.MkdirAll(filepath.Join(project, "common"), 0o755)
@@ -202,7 +208,7 @@ func TestGoWorkListsTheProjectsOwnCommon(t *testing.T) {
 
 	// A copy of the shared library left in common/ next to kit-common/: the
 	// same module twice would stop every go command.
-	mod("common", "github.com/sezznaw/devkit-common")
+	mod("common", "github.com/devkit-infra/devkit-common")
 	if _, err := SyncGoWork(project, "1.26.0", []string{user}); err != nil {
 		t.Fatal(err)
 	}

@@ -6,11 +6,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/config"
-	"github.com/sezznaw/devkit/internal/deps"
-	"github.com/sezznaw/devkit/internal/installer"
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/config"
+	"github.com/devkit-infra/devkit/internal/deps"
+	"github.com/devkit-infra/devkit/internal/installer"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/ui"
 )
 
 var doctorFlags struct {

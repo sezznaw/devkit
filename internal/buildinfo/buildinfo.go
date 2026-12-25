@@ -6,5 +6,5 @@ var (
 	Commit  = "none"
 	Date    = "unknown"
 	// Repo is the GitHub "owner/repo" that publishes devkit releases.
-	Repo = "sezznaw/devkit"
+	Repo = "devkit-infra/devkit"
 )

@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/ui"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // A signature says that the owner of the registries has seen what they grant.

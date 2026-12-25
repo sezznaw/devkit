@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sezznaw/devkit/internal/lock"
-	"github.com/sezznaw/devkit/internal/ui"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/lock"
+	"github.com/devkit-infra/devkit/internal/ui"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 var lockFlags struct {

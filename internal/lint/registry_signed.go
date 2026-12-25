@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/sezznaw/devkit/internal/registry"
-	"github.com/sezznaw/devkit/internal/workspace"
+	"github.com/devkit-infra/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/workspace"
 )
 
 // registrySignedRule: idl/devkit.yaml 和它指向的 Redis 键登记表是授权（谁拥有哪些键、表、事件），由持有私钥的项目所有者签名

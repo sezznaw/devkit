@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sezznaw/devkit/internal/thrift"
+	"github.com/devkit-infra/devkit/internal/thrift"
 )
 
 // 免登录契约（2026-10-24）：网关没有登录态时能调的 RPC 方法，在被调服务的 IDL 方法注释上标 `// @anonymous`，

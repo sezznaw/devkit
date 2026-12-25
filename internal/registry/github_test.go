@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sezznaw/devkit/internal/github"
+	"github.com/devkit-infra/devkit/internal/github"
 )
 
 // githubTarball mimics GET /repos/{owner}/{repo}/tarball/{ref}:
@@ -29,7 +29,7 @@ func githubTarball(t *testing.T, files map[string]string) []byte {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for name, content := range files {
-		hdr := &tar.Header{Name: "sezznaw-devkit-registry-abc123/" + name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}
+		hdr := &tar.Header{Name: "devkit-infra-devkit-registry-abc123/" + name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +81,7 @@ func TestExtractComponentEmpty(t *testing.T) {
 	}
 }
 
-const testRegistryRepo = "sezznaw/devkit-registry"
+const testRegistryRepo = "devkit-infra/devkit-registry"
 
 // componentTarball is the registry tarball at tag <name>/v<version>.
 func componentTarball(t *testing.T, name, version string) []byte {

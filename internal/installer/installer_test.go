@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sezznaw/devkit/internal/manifest"
-	"github.com/sezznaw/devkit/internal/registry"
+	"github.com/devkit-infra/devkit/internal/manifest"
+	"github.com/devkit-infra/devkit/internal/registry"
 )
 
 type fixture struct {
