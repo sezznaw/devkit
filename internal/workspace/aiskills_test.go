@@ -64,3 +64,46 @@ func TestSyncAISkillsCopiesRefreshesAndCleans(t *testing.T) {
 		t.Error(".agents left behind though empty")
 	}
 }
+
+func TestSyncAISkillsProtectsPersonalSkillWithSameName(t *testing.T) {
+	dir := t.TempDir()
+	// Personal skill with the same name as a project skill (and without devkit's marker).
+	projSkill := filepath.Join(dir, "idl", "skills", "my-flow")
+	os.MkdirAll(projSkill, 0o755)
+	os.WriteFile(filepath.Join(projSkill, "SKILL.md"), []byte("shared flow\n"), 0o644)
+
+	personal := filepath.Join(dir, ".claude", "skills", "my-flow")
+	os.MkdirAll(personal, 0o755)
+	os.WriteFile(filepath.Join(personal, "SKILL.md"), []byte("personal flow\n"), 0o644)
+	os.WriteFile(filepath.Join(personal, "extra.md"), []byte("keep me\n"), 0o644)
+
+	if _, _, err := SyncAISkills(dir); err == nil {
+		t.Fatal("expected SyncAISkills to refuse overwriting personal skill directory")
+	}
+	if b, _ := os.ReadFile(filepath.Join(personal, "SKILL.md")); string(b) != "personal flow\n" {
+		t.Fatalf("personal SKILL.md modified: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(personal, "extra.md")); err != nil {
+		t.Fatal("personal extra.md deleted")
+	}
+
+	// RefreshAISkills refreshes devkit skills while leaving the personal one untouched and returning a warning.
+	_, _, err := RefreshAISkills(dir)
+	if err == nil {
+		t.Fatal("expected RefreshAISkills to report skipped personal skill collision")
+	}
+	if b, _ := os.ReadFile(filepath.Join(personal, "SKILL.md")); string(b) != "personal flow\n" {
+		t.Fatalf("personal SKILL.md modified on refresh: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude", "skills", "devkit-finish", "SKILL.md")); err != nil {
+		t.Fatal("RefreshAISkills should still refresh non-colliding built-in skills")
+	}
+
+	// With force=true, SyncAISkillsForce replaces the directory.
+	if _, _, err := SyncAISkillsForce(dir, true); err != nil {
+		t.Fatalf("SyncAISkillsForce failed: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(personal, "SKILL.md")); string(b) != "shared flow\n" {
+		t.Fatalf("expected forced replacement, got %q", b)
+	}
+}

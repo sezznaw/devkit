@@ -438,6 +438,8 @@ func printStatus(cmd *cobra.Command, roots []string, single bool) error {
 			switch {
 			case c.Dirty:
 				fmt.Printf("\n%s %s, %s\n", st.Bold(dirName), c.Version, st.Attention("has local changes: builds here use them, CI does not (team: "+c.Want+")"))
+			case c.Unpushed:
+				fmt.Printf("\n%s %s, %s\n", st.Bold(dirName), c.Version, st.Attention("has local commits not on any tag or remote branch: builds here use them, CI does not (team: "+c.Want+")"))
 			case c.Version != c.Want:
 				fmt.Printf("\n%s %s\n", st.Bold(dirName), st.Attention(c.Version+" (team: "+c.Want+"); run `devkit update`"))
 			default:

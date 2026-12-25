@@ -135,6 +135,8 @@ func syncProject(ctx context.Context, cfg *config.Config, project string, team t
 			state = &st
 			if st.Dirty {
 				log("warning: %s/ has local changes, so it was left at %s. Builds on this machine use those changes; CI and everyone else use %s", workspace.CommonDir, st.Version, st.Want)
+			} else if st.Unpushed {
+				log("warning: %s/ has local commits at %s not on any tag or remote branch, so it was left alone to avoid losing them; CI and everyone else use %s", workspace.CommonDir, st.Version, st.Want)
 			}
 		}
 	}

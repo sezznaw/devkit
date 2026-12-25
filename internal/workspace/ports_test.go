@@ -41,3 +41,41 @@ func TestAllocatePort(t *testing.T) {
 		t.Fatalf("gap reused: %d", p)
 	}
 }
+
+func TestRecordPortAndLoadPortsValidation(t *testing.T) {
+	dir := t.TempDir()
+	assigned, err := RecordPort(dir, "ser-member", 8100)
+	if err != nil || !assigned {
+		t.Fatalf("RecordPort = %v, %v", assigned, err)
+	}
+	// Idempotent for the same service and port.
+	if assigned, err := RecordPort(dir, "ser-member", 8100); err != nil || assigned {
+		t.Fatalf("idempotent RecordPort = %v, %v", assigned, err)
+	}
+	// Colliding port or port inside 8100-8109 block is rejected.
+	if _, err := RecordPort(dir, "ser-wallet", 8100); err == nil {
+		t.Fatal("expected duplicate port rejection")
+	}
+	if _, err := RecordPort(dir, "ser-wallet", 8101); err == nil {
+		t.Fatal("expected reserved block collision rejection")
+	}
+	// Next auto-allocated service gets 8110, not 8100!
+	p, _, err := AllocatePort(dir, "ser-wallet", false)
+	if err != nil || p != 8110 {
+		t.Fatalf("AllocatePort after RecordPort(8100) = %d, %v; want 8110", p, err)
+	}
+
+	for name, bad := range map[string]string{
+		"conflict": "ports:\n<<<<<<< HEAD\n  a: 8100\n=======\n  b: 8100\n>>>>>>> main\n",
+		"dup-svc":  "ports:\n  a: 8100\n  a: 8110\n",
+		"dup-port": "ports:\n  a: 8100\n  b: 8100\n",
+		"garbage":  "ports:\n  not-a-kv-line\n",
+		"outofrng": "ports:\n  a: 70000\n",
+	} {
+		d := t.TempDir()
+		os.WriteFile(filepath.Join(d, PortsFile), []byte(bad), 0o644)
+		if _, err := LoadPorts(d); err == nil {
+			t.Errorf("%s: expected LoadPorts to reject:\n%s", name, bad)
+		}
+	}
+}

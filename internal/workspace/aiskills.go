@@ -106,11 +106,32 @@ func readSkillDir(src string) (map[string][]byte, error) {
 // SyncAISkills copies the built-in skills and the project's (idl/skills)
 // into the target directories under dir (creating them), refreshes copies
 // whose content differs and removes copies of skills that no longer exist.
-// It returns the target paths written and removed.
+// Existing user-authored skill directories (without devkit's marker) are
+// refused unless SyncAISkillsForce is called with force=true.
 func SyncAISkills(dir string) (written, removed []string, err error) {
+	return SyncAISkillsForce(dir, false)
+}
+
+// SyncAISkillsForce is SyncAISkills with an explicit force option for replacing
+// existing user-authored skill directories of the same name.
+func SyncAISkillsForce(dir string, force bool) (written, removed []string, err error) {
+	if abs, err := filepath.Abs(dir); err == nil && isIDLRepo(abs) {
+		return nil, nil, fmt.Errorf("%s is the IDL repository, not a project directory", dir)
+	}
 	list := ListAISkills(dir)
 	for _, target := range AISkillTargets {
-		w, r, err := syncSkillsTo(dir, list, filepath.Join(dir, target))
+		if err := checkNoSymlinkChain(dir, target); err != nil {
+			return nil, nil, err
+		}
+		for _, sk := range list {
+			rel := filepath.ToSlash(filepath.Join(target, sk.Name))
+			if err := checkSkillDest(dir, rel, force); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for _, target := range AISkillTargets {
+		w, r, err := syncSkillsTo(dir, list, filepath.Join(dir, target), force, false)
 		if err != nil {
 			return written, removed, err
 		}
@@ -122,22 +143,64 @@ func SyncAISkills(dir string) (written, removed []string, err error) {
 
 // RefreshAISkills is SyncAISkills limited to target directories that already
 // exist: what devkit pull runs after updating idl, so a developer who never
-// ran devkit ai does not get the directories.
+// ran devkit ai does not get the directories. A personal skill directory with
+// the same name is left untouched and reported as a warning error.
 func RefreshAISkills(dir string) (written, removed []string, err error) {
+	if abs, err := filepath.Abs(dir); err == nil && isIDLRepo(abs) {
+		return nil, nil, fmt.Errorf("%s is the IDL repository, not a project directory", dir)
+	}
 	list := ListAISkills(dir)
+	var warnings []string
 	for _, target := range AISkillTargets {
-		t := filepath.Join(dir, target)
-		if st, err := os.Stat(t); err != nil || !st.IsDir() {
+		if serr := checkNoSymlinkChain(dir, target); serr != nil {
+			warnings = append(warnings, serr.Error())
 			continue
 		}
-		w, r, err := syncSkillsTo(dir, list, t)
-		if err != nil {
-			return written, removed, err
+		t := filepath.Join(dir, target)
+		if st, err := os.Lstat(t); err != nil || !st.IsDir() {
+			continue
 		}
+		w, r, serr := syncSkillsTo(dir, list, t, false, true)
 		written = append(written, w...)
 		removed = append(removed, r...)
+		if serr != nil {
+			warnings = append(warnings, serr.Error())
+		}
 	}
-	return written, removed, nil
+	if len(warnings) > 0 {
+		err = fmt.Errorf("%s", strings.Join(warnings, "; "))
+	}
+	return written, removed, err
+}
+
+func isDevkitSkillDir(dst string) bool {
+	for _, name := range []string{skillMarker, legacySkillMarker} {
+		if st, err := os.Lstat(filepath.Join(dst, name)); err == nil && st.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func checkSkillDest(dir, rel string, force bool) error {
+	if err := checkNoSymlinkChain(dir, rel); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, filepath.FromSlash(rel))
+	st, err := os.Lstat(dst)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("%s exists and is not a directory", rel)
+	}
+	if !force && !isDevkitSkillDir(dst) {
+		return fmt.Errorf("%s already exists and was not installed by devkit; move it to %s/%s to share it, rename it, or pass --force to replace it", rel, AISkillsSource, filepath.Base(dst))
+	}
+	return nil
 }
 
 // CleanAISkills removes devkit's copies (marked) from the targets and the
@@ -160,24 +223,36 @@ func CleanAISkills(dir string) ([]string, error) {
 	return removed, nil
 }
 
-func syncSkillsTo(dir string, list []AISkill, target string) (written, removed []string, err error) {
+func syncSkillsTo(dir string, list []AISkill, target string, force, skipForeign bool) (written, removed []string, err error) {
 	keep := map[string]bool{}
+	var skipped []string
 	for _, sk := range list {
 		keep[sk.Name] = true
 		dst := filepath.Join(target, sk.Name)
+		rel, _ := filepath.Rel(dir, dst)
+		relSlash := filepath.ToSlash(rel)
+		if cerr := checkSkillDest(dir, relSlash, force); cerr != nil {
+			if skipForeign {
+				skipped = append(skipped, cerr.Error())
+				continue
+			}
+			return written, removed, cerr
+		}
 		changed, err := writeSkill(sk, dst)
 		if err != nil {
 			return written, removed, fmt.Errorf("%s: %w", sk.Name, err)
 		}
 		if changed {
-			rel, _ := filepath.Rel(dir, dst)
-			written = append(written, filepath.ToSlash(rel))
+			written = append(written, relSlash)
 		}
 	}
 	r, err := removeMarked(target, keep)
 	for _, p := range r {
 		rel, _ := filepath.Rel(dir, p)
 		removed = append(removed, filepath.ToSlash(rel))
+	}
+	if err == nil && len(skipped) > 0 {
+		err = fmt.Errorf("%s", strings.Join(skipped, "; "))
 	}
 	return written, removed, err
 }
@@ -187,6 +262,9 @@ func syncSkillsTo(dir string, list []AISkill, target string) (written, removed [
 func writeSkill(sk AISkill, dst string) (bool, error) {
 	changed := false
 	for rel, b := range sk.files {
+		if err := checkNoSymlinkChain(dst, rel); err != nil {
+			return changed, err
+		}
 		out := filepath.Join(dst, filepath.FromSlash(rel))
 		if cur, err := os.ReadFile(out); err == nil && bytes.Equal(cur, b) {
 			continue
@@ -206,12 +284,15 @@ func writeSkill(sk AISkill, dst string) (bool, error) {
 		}
 		rel, _ := filepath.Rel(dst, p)
 		rel = filepath.ToSlash(rel)
-		if rel != skillMarker && sk.files[rel] == nil {
+		if rel != skillMarker && rel != legacySkillMarker && sk.files[rel] == nil {
 			changed = true
 			_ = os.Remove(p)
 		}
 		return nil
 	})
+	if err := checkNoSymlinkChain(dst, skillMarker); err != nil {
+		return changed, err
+	}
 	marker := filepath.Join(dst, skillMarker)
 	from := "devkit (built-in skill)"
 	if sk.Source != "devkit" {
@@ -227,6 +308,7 @@ func writeSkill(sk AISkill, dst string) (bool, error) {
 		}
 		changed = true
 	}
+	_ = os.Remove(filepath.Join(dst, legacySkillMarker))
 	return changed, nil
 }
 

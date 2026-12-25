@@ -23,6 +23,7 @@ const (
 	sourceFileRule = "source-file"
 	devkitYAMLRule = "devkit-yaml"
 	lintIgnoreRule = "lint-ignore"
+	portsTableRule = "ports-table"
 )
 
 // Finding is one violation.
@@ -303,6 +304,29 @@ func checkDevkitYAML(projectDir, idlDir string, disable []string) []Finding {
 	return out
 }
 
+func checkPortsTable(idlDir string) []Finding {
+	if idlDir == "" {
+		return nil
+	}
+	if _, err := workspace.LoadPorts(idlDir); err != nil {
+		line := 0
+		prefix := workspace.PortsFile + ":"
+		if rest, ok := strings.CutPrefix(err.Error(), prefix); ok {
+			if num, _, ok := strings.Cut(rest, ":"); ok {
+				for _, ch := range num {
+					if ch < '0' || ch > '9' {
+						line = 0
+						break
+					}
+					line = line*10 + int(ch-'0')
+				}
+			}
+		}
+		return []Finding{{"idl/" + workspace.PortsFile, line, portsTableRule, err.Error()}}
+	}
+	return nil
+}
+
 // Run applies every rule and returns the findings, sorted.
 func Run(o Options) ([]Finding, error) {
 	o = o.withProjectRules()
@@ -349,6 +373,7 @@ func Run(o Options) ([]Finding, error) {
 		out = append(out, checkReportOnly(o.Root, o.ReportService)...)
 	}
 	if o.IDLDir != "" {
+		out = append(out, checkPortsTable(o.IDLDir)...)
 		idl, fs := serviceIDL(o.IDLDir, service, isAPIService(m))
 		out = append(out, fs...)
 		for _, f := range idl {

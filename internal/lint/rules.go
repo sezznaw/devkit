@@ -46,6 +46,7 @@ var Rules = []Rule{
 	{"local-loopback", "conf/local.yaml listens on 127.0.0.1, not on every network interface: the local network must not reach a developer's services"},
 	{"common-version", "go.mod's kit-common version equals the template's (devkit update changes it)"},
 	{"common-checkout", "the project's kit-common/ checkout has no local changes"},
+	{"ports-table", "idl/ports.yaml parses cleanly with no merge conflict markers, duplicate services or duplicate ports"},
 	{"idl-service", "the service's IDL exists in the IDL checkout and has at least one method: without it every IDL rule would pass having checked nothing"},
 	{"idl-lock", "idl.lock exists, is not behind the IDL checkout, the IDL has no uncommitted changes and the locked commit is pushed"},
 	{"idl-deps", "idl.deps exists and was written for the commit idl.lock names (make gen writes both; the deps gate at start waits for the generations in it)"},

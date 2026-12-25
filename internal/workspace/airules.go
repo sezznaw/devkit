@@ -99,12 +99,53 @@ func SelectAIPointers(keys []string) ([]AIPointer, error) {
 	return out, nil
 }
 
-// WriteAIPointers writes (or rewrites) the given pointer files in dir and
-// returns the paths written. A file with the same content is left untouched.
+// WriteAIPointers writes the given pointer files in dir and returns the paths
+// written. A file that already holds devkit's content is left untouched; an
+// existing file with user-authored content, a symlink, or an IDL repository
+// target is refused unless force is true (symlinks and IDL repos are always refused).
 func WriteAIPointers(dir string, files []AIPointer) ([]string, error) {
+	return WriteAIPointersForce(dir, files, false)
+}
+
+// WriteAIPointersForce is WriteAIPointers with an explicit force option for
+// replacing existing user-authored regular pointer files.
+func WriteAIPointersForce(dir string, files []AIPointer, force bool) ([]string, error) {
+	if abs, err := filepath.Abs(dir); err == nil && isIDLRepo(abs) {
+		return nil, fmt.Errorf("%s is the IDL repository (where the guide itself lives), not a project directory", dir)
+	}
+	// Pre-validate every target before touching disk so a refusal leaves dir unchanged.
+	for _, f := range files {
+		if err := checkNoSymlinkChain(dir, f.Path); err != nil {
+			return nil, err
+		}
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
+		st, err := os.Lstat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; refusing to overwrite its target", f.Path)
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s exists and is not a regular file", f.Path)
+		}
+		if !force {
+			cur, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if !isDevkitPointer(string(cur), f) {
+				return nil, fmt.Errorf("%s already exists with your own content; move its rules into %s or pass --force to replace it", f.Path, AIRulesSource)
+			}
+		}
+	}
+
 	var written []string
 	for _, f := range files {
-		p := filepath.Join(dir, f.Path)
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
 		if cur, err := os.ReadFile(p); err == nil && string(cur) == f.Content {
 			continue
 		}
@@ -117,6 +158,31 @@ func WriteAIPointers(dir string, files []AIPointer) ([]string, error) {
 		written = append(written, f.Path)
 	}
 	return written, nil
+}
+
+// checkNoSymlinkChain rejects symlinks on any path component of rel under dir.
+func checkNoSymlinkChain(dir, rel string) error {
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	parts := strings.Split(clean, string(filepath.Separator))
+	cur := dir
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			shown := filepath.ToSlash(filepath.Join(parts[:i+1]...))
+			return fmt.Errorf("%s is a symlink; refusing to write through it", shown)
+		}
+	}
+	return nil
 }
 
 // AIToolList is the tools covered, for messages and docs.

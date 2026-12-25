@@ -31,6 +31,8 @@ const (
 type Ports map[string]int
 
 // LoadPorts reads <idlDir>/ports.yaml; a missing file is an empty table.
+// Unresolved merge conflict markers, malformed lines, invalid port numbers,
+// duplicate service names and duplicate ports are rejected.
 func LoadPorts(idlDir string) (Ports, error) {
 	f, err := os.Open(filepath.Join(idlDir, PortsFile))
 	if os.IsNotExist(err) {
@@ -41,23 +43,50 @@ func LoadPorts(idlDir string) (Ports, error) {
 	}
 	defer f.Close()
 	p := Ports{}
+	byPort := map[int]string{}
 	sc := bufio.NewScanner(f)
+	lineNo := 0
 	for sc.Scan() {
+		lineNo++
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") || line == "ports:" {
 			continue
 		}
+		if strings.HasPrefix(line, "<<<<<<<") || strings.HasPrefix(line, "=======") || strings.HasPrefix(line, ">>>>>>>") || strings.HasPrefix(line, "|||||||") {
+			return nil, fmt.Errorf("%s:%d: unresolved git merge conflict marker", PortsFile, lineNo)
+		}
 		name, val, ok := strings.Cut(line, ":")
 		if !ok {
-			continue
+			return nil, fmt.Errorf("%s:%d: invalid entry %q (expected '<service>: <port>')", PortsFile, lineNo, line)
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(val, "#", 2)[0]))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %q is not a port", PortsFile, line)
+		svc := strings.TrimSpace(name)
+		if svc == "" {
+			return nil, fmt.Errorf("%s:%d: missing service name in %q", PortsFile, lineNo, line)
 		}
-		p[strings.TrimSpace(name)] = n
+		rawPort := strings.TrimSpace(strings.SplitN(val, "#", 2)[0])
+		n, err := strconv.Atoi(rawPort)
+		if err != nil || n <= 0 || n > 65535 {
+			return nil, fmt.Errorf("%s:%d: %q is not a valid TCP port (1-65535)", PortsFile, lineNo, line)
+		}
+		if prev, dup := p[svc]; dup {
+			return nil, fmt.Errorf("%s:%d: service %q is listed twice (ports %d and %d)", PortsFile, lineNo, svc, prev, n)
+		}
+		if other, dup := byPort[n]; dup {
+			return nil, fmt.Errorf("%s:%d: port %d is assigned to both %q and %q", PortsFile, lineNo, n, other, svc)
+		}
+		p[svc] = n
+		byPort[n] = svc
 	}
 	return p, sc.Err()
+}
+
+func blockFree(used map[int]bool, base int) bool {
+	for p := base; p < base+PortBlockSize; p++ {
+		if used[p] {
+			return false
+		}
+	}
+	return true
 }
 
 // AllocatePort returns the port of service, assigning the next free block
@@ -81,7 +110,7 @@ func AllocatePort(idlDir, service string, api bool) (port int, assigned bool, er
 		port = GatewayPort
 	default:
 		for port = PortBlockStart; port <= PortBlockEnd; port += PortBlockSize {
-			if !used[port] {
+			if blockFree(used, port) {
 				break
 			}
 		}
@@ -94,6 +123,38 @@ func AllocatePort(idlDir, service string, api bool) (port int, assigned bool, er
 		return 0, false, err
 	}
 	return port, true, nil
+}
+
+// RecordPort records an explicit port (e.g. `--set Port=8100`) for service in
+// <idlDir>/ports.yaml, rejecting invalid ports or collisions with another
+// service's assigned port or 10-port block.
+func RecordPort(idlDir, service string, port int) (assigned bool, err error) {
+	if port <= 0 || port > 65535 {
+		return false, fmt.Errorf("%s: %d is not a valid TCP port (1-65535)", PortsFile, port)
+	}
+	ports, err := LoadPorts(idlDir)
+	if err != nil {
+		return false, err
+	}
+	if cur, ok := ports[service]; ok && cur == port {
+		return false, nil
+	}
+	for other, p := range ports {
+		if other == service {
+			continue
+		}
+		if p == port {
+			return false, fmt.Errorf("%s: port %d is already assigned to %s", PortsFile, port, other)
+		}
+		if p >= PortBlockStart && p <= PortBlockEnd && port >= p && port < p+PortBlockSize {
+			return false, fmt.Errorf("%s: port %d falls inside %s's reserved block %d-%d", PortsFile, port, other, p, p+PortBlockSize-1)
+		}
+	}
+	ports[service] = port
+	if err := savePorts(idlDir, ports); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func savePorts(idlDir string, ports Ports) error {

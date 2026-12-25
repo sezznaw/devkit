@@ -12,7 +12,7 @@ import (
 )
 
 var aiFlags struct {
-	all, clean bool
+	all, clean, force bool
 }
 
 var aiCmd = &cobra.Command{
@@ -93,11 +93,11 @@ A tool not listed reads the guide when told to: "先读 idl/AGENTS.md".`,
 		if err != nil {
 			return err
 		}
-		written, err := workspace.WriteAIPointers(dir, sel)
+		written, err := workspace.WriteAIPointersForce(dir, sel, aiFlags.force)
 		if err != nil {
 			return err
 		}
-		skills, removed, err := workspace.SyncAISkills(dir)
+		skills, removed, err := workspace.SyncAISkillsForce(dir, aiFlags.force)
 		if err != nil {
 			return err
 		}
@@ -119,5 +119,6 @@ A tool not listed reads the guide when told to: "先读 idl/AGENTS.md".`,
 func init() {
 	aiCmd.Flags().BoolVar(&aiFlags.all, "all", false, "write the pointer files of every tool")
 	aiCmd.Flags().BoolVar(&aiFlags.clean, "clean", false, "remove the pointer files devkit wrote")
+	aiCmd.Flags().BoolVar(&aiFlags.force, "force", false, "replace existing pointer files or skill directories that were not written by devkit")
 	rootCmd.AddCommand(aiCmd)
 }

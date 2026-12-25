@@ -53,3 +53,48 @@ func TestAIPointersSelectWriteClean(t *testing.T) {
 		t.Error("tool list")
 	}
 }
+
+func TestWriteAIPointersProtectsUserFilesSymlinksAndIDLRepo(t *testing.T) {
+	dir := t.TempDir()
+	// 1. Existing user-authored CLAUDE.md is refused unless force=true.
+	userClaude := filepath.Join(dir, "CLAUDE.md")
+	os.WriteFile(userClaude, []byte("# My personal project notes\n"), 0o644)
+	sel, err := SelectAIPointers([]string{"claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteAIPointers(dir, sel); err == nil {
+		t.Fatal("expected refusal when CLAUDE.md has user-authored content")
+	}
+	if b, _ := os.ReadFile(userClaude); string(b) != "# My personal project notes\n" {
+		t.Fatalf("user CLAUDE.md overwritten: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); err == nil {
+		t.Fatal("AGENTS.md should not have been partially written when pre-validation refused CLAUDE.md")
+	}
+	if written, err := WriteAIPointersForce(dir, sel, true); err != nil || len(written) != 2 {
+		t.Fatalf("force write failed: written=%v err=%v", written, err)
+	}
+
+	// 2. Symlink AGENTS.md -> idl/AGENTS.md is refused even with force=true so the guide itself is never clobbered.
+	idlAgents := filepath.Join(dir, "idl", "AGENTS.md")
+	os.MkdirAll(filepath.Dir(idlAgents), 0o755)
+	os.WriteFile(idlAgents, []byte("# Team Development Guide\n"), 0o644)
+	os.Remove(filepath.Join(dir, "AGENTS.md"))
+	if err := os.Symlink(idlAgents, filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteAIPointersForce(dir, sel, true); err == nil {
+		t.Fatal("expected refusal on symlinked AGENTS.md")
+	}
+	if b, _ := os.ReadFile(idlAgents); string(b) != "# Team Development Guide\n" {
+		t.Fatalf("guide target clobbered through symlink: %q", b)
+	}
+
+	// 3. Writing directly into an IDL repository is refused.
+	idlRepo := t.TempDir()
+	os.WriteFile(filepath.Join(idlRepo, ConfigFile), []byte("lint:\n  vendor_service: ser-vendor\n"), 0o644)
+	if _, err := WriteAIPointersForce(idlRepo, sel, true); err == nil {
+		t.Fatal("expected refusal when target directory is an IDL repository")
+	}
+}

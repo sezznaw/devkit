@@ -210,3 +210,78 @@ func TestGoWorkListsTheProjectsOwnCommon(t *testing.T) {
 		t.Fatalf("one module must not be listed twice:\n%s", got)
 	}
 }
+
+func TestSyncCommonIgnoresUntrackedFilesAndPreservesDetachedCommits(t *testing.T) {
+	src := commonRepo(t)
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), CommonDir)
+	quiet := func(string, ...any) {}
+
+	st, err := SyncCommon(ctx, dir, src, "v0.1.0", "", "", quiet)
+	if err != nil || !st.InLine() {
+		t.Fatalf("initial checkout: %+v, %v", st, err)
+	}
+
+	// 1. An untracked .DS_Store must not mark kit-common/ dirty or block upgrading to v0.2.0.
+	os.WriteFile(filepath.Join(dir, ".DS_Store"), []byte("finderjunk"), 0o644)
+	if st = CommonStatus(ctx, dir, "v0.1.0"); st.Dirty || !st.InLine() {
+		t.Fatalf("untracked .DS_Store should not mark checkout dirty: %+v", st)
+	}
+	st, err = SyncCommon(ctx, dir, src, "v0.2.0", "", "", quiet)
+	if err != nil || st.Version != "v0.2.0" || !st.InLine() {
+		t.Fatalf("untracked .DS_Store blocked upgrade: %+v, %v", st, err)
+	}
+
+	// 2. A local commit made on detached HEAD must NOT be orphaned into reflog by checkout.
+	os.WriteFile(filepath.Join(dir, "lib.go"), []byte("package lib // committed on detached HEAD\n"), 0o644)
+	for _, args := range [][]string{{"add", "lib.go"}, {"commit", "-q", "-m", "detached fix"}} {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			t.Fatalf("git %v: %v\n%s", args, cerr, out)
+		}
+	}
+	st, err = SyncCommon(ctx, dir, src, "v0.1.0", "", "", quiet)
+	if err != nil {
+		t.Fatalf("SyncCommon returned unexpected error: %v", err)
+	}
+	if !st.Unpushed || st.InLine() {
+		t.Fatalf("expected Unpushed=true and InLine=false, got %+v", st)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "lib.go")); !strings.Contains(string(b), "committed on detached HEAD") {
+		t.Fatalf("detached HEAD commit was discarded by checkout: %s", b)
+	}
+}
+
+func TestSyncGoWorkDeduplicatesCopiesAndQuotesSpaces(t *testing.T) {
+	project := t.TempDir()
+	mod := func(dirName, modPath string) string {
+		d := filepath.Join(project, dirName)
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, "go.mod"), []byte("module "+modPath+"\n\ngo 1.26.0\n"), 0o644)
+		os.WriteFile(filepath.Join(d, "p.go"), []byte("package p\n"), 0o644)
+		return d
+	}
+	copyFirst := mod("a-ser-member-copy", "shop/ser-member")
+	canonical := mod("ser-member", "shop/ser-member")
+	spaced := mod("ser-order 2", "shop/ser-order")
+
+	changed, err := SyncGoWork(project, "1.26.0", []string{copyFirst, canonical, spaced})
+	if err != nil || !changed {
+		t.Fatalf("SyncGoWork = %v, %v", changed, err)
+	}
+	gotBytes, _ := os.ReadFile(filepath.Join(project, "go.work"))
+	got := string(gotBytes)
+	if strings.Contains(got, "a-ser-member-copy") || !strings.Contains(got, "\t./ser-member\n") {
+		t.Fatalf("expected canonical ./ser-member and deduplicated copy:\n%s", got)
+	}
+	if !strings.Contains(got, "\t\"./ser-order 2\"\n") {
+		t.Fatalf("expected quoted path with spaces:\n%s", got)
+	}
+	if _, err := exec.LookPath("go"); err == nil {
+		cmd := exec.Command("go", "list", "-m")
+		cmd.Dir = project
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go toolchain rejected generated go.work: %v\n%s\ngo.work:\n%s", err, out, got)
+		}
+	}
+}

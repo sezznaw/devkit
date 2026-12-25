@@ -485,3 +485,16 @@ func B(ctx context.Context, c *app.RequestContext) {
 		t.Errorf("one BindAndValidate: %v", fs)
 	}
 }
+
+func TestPortsTableRule(t *testing.T) {
+	idl := t.TempDir()
+	os.WriteFile(filepath.Join(idl, "ports.yaml"), []byte("ports:\n  a: 8100\n  b: 8100\n"), 0o644)
+	fs := checkPortsTable(idl)
+	if len(fs) != 1 || fs[0].Rule != "ports-table" || fs[0].File != "idl/ports.yaml" || fs[0].Line != 3 {
+		t.Fatalf("unexpected ports-table findings: %+v", fs)
+	}
+	os.WriteFile(filepath.Join(idl, "ports.yaml"), []byte("ports:\n  a: 8100\n  b: 8110\n"), 0o644)
+	if fs := checkPortsTable(idl); len(fs) != 0 {
+		t.Fatalf("expected clean ports-table, got %+v", fs)
+	}
+}

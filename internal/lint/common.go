@@ -110,19 +110,27 @@ func checkCommonCheckout(projectDir string) []Finding {
 		return nil
 	}
 	out, err := exec.Command("git", "-C", dir, "status", "--porcelain", "-uno").Output()
-	if err != nil || strings.TrimSpace(string(out)) == "" {
-		return nil
+	if err == nil && strings.TrimSpace(string(out)) != "" {
+		files := strings.Split(strings.TrimSpace(string(out)), "\n")
+		first := strings.TrimSpace(files[0])
+		if i := strings.IndexByte(first, ' '); i > 0 {
+			first = strings.TrimSpace(first[i:])
+		}
+		more := ""
+		if len(files) > 1 {
+			more = " and " + itoa(len(files)-1) + " more"
+		}
+		return []Finding{{"kit-common/" + first, 0, "common-checkout", "the project's kit-common/ checkout has local changes (" + first + more + "); go.work makes your build use them while CI builds against the released version. Change the framework in its own repository and release it, then devkit update; `git -C kit-common checkout .` discards the edit"}}
 	}
-	files := strings.Split(strings.TrimSpace(string(out)), "\n")
-	first := strings.TrimSpace(files[0])
-	if i := strings.IndexByte(first, ' '); i > 0 {
-		first = strings.TrimSpace(first[i:])
+	if remotes, rerr := exec.Command("git", "-C", dir, "remote").Output(); rerr == nil && strings.TrimSpace(string(remotes)) != "" {
+		tags, terr := exec.Command("git", "-C", dir, "tag", "--contains", "HEAD").Output()
+		rbr, berr := exec.Command("git", "-C", dir, "branch", "-r", "--contains", "HEAD").Output()
+		if terr == nil && berr == nil && strings.TrimSpace(string(tags)) == "" && strings.TrimSpace(string(rbr)) == "" {
+			head, _ := exec.Command("git", "-C", dir, "rev-parse", "--short", "HEAD").Output()
+			return []Finding{{"kit-common/go.mod", 0, "common-checkout", "the project's kit-common/ checkout has local commit(s) at " + strings.TrimSpace(string(head)) + " not on any tag or remote branch; go.work makes your build use them while CI builds against the released version. Push and release the framework in its own repository, then run devkit update"}}
+		}
 	}
-	more := ""
-	if len(files) > 1 {
-		more = " and " + itoa(len(files)-1) + " more"
-	}
-	return []Finding{{"kit-common/" + first, 0, "common-checkout", "the project's kit-common/ checkout has local changes (" + first + more + "); go.work makes your build use them while CI builds against the released version. Change the framework in its own repository and release it, then devkit update; `git -C kit-common checkout .` discards the edit"}}
+	return nil
 }
 
 func itoa(n int) string {

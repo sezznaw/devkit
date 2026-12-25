@@ -227,18 +227,40 @@ func runNew(ctx context.Context, kind serviceKind, name string) error {
 	// The service's port comes from the project's port table in the IDL
 	// repository (idl/ports.yaml): the next free block of ten, recorded there
 	// and committed with the IDL. --set Port=... wins and is recorded too.
-	if _, ok := vars["Port"]; !ok {
-		port, assigned, err := workspace.AllocatePort(idlDir, name, kind.needsHz)
-		if err != nil {
-			return fail(err)
+	hasIDLDir := !ngsFlags.skipIdl
+	if !hasIDLDir {
+		if _, statErr := os.Stat(filepath.Join(idlDir, ".git")); statErr == nil {
+			hasIDLDir = true
 		}
-		vars["Port"] = strconv.Itoa(port)
-		if assigned {
-			block := fmt.Sprintf("block %d-%d", port, port+workspace.PortBlockSize-1)
-			if port == workspace.GatewayPort {
-				block = "the gateway port"
+	}
+	if rawPort, ok := vars["Port"]; !ok {
+		if hasIDLDir {
+			port, assigned, err := workspace.AllocatePort(idlDir, name, kind.needsHz)
+			if err != nil {
+				return fail(err)
 			}
-			fmt.Fprintf(os.Stderr, "  %s port %d (%s), recorded in idl/%s: commit it with the IDL\n\n", es.Dim("ports  "), port, block, workspace.PortsFile)
+			vars["Port"] = strconv.Itoa(port)
+			if assigned {
+				block := fmt.Sprintf("block %d-%d", port, port+workspace.PortBlockSize-1)
+				if port == workspace.GatewayPort {
+					block = "the gateway port"
+				}
+				fmt.Fprintf(os.Stderr, "  %s port %d (%s), recorded in idl/%s: commit it with the IDL\n\n", es.Dim("ports  "), port, block, workspace.PortsFile)
+			}
+		}
+	} else {
+		port, err := strconv.Atoi(rawPort)
+		if err != nil || port <= 0 || port > 65535 {
+			return fail(fmt.Errorf("invalid Port %q: expected a TCP port (1-65535)", rawPort))
+		}
+		if hasIDLDir {
+			assigned, err := workspace.RecordPort(idlDir, name, port)
+			if err != nil {
+				return fail(err)
+			}
+			if assigned {
+				fmt.Fprintf(os.Stderr, "  %s port %d (--set), recorded in idl/%s: commit it with the IDL\n\n", es.Dim("ports  "), port, workspace.PortsFile)
+			}
 		}
 	}
 	if _, ok := vars["CallbacksPort"]; !ok {
