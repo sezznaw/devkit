@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,7 +51,7 @@ Exit status 1 when there are findings, so CI stops.`,
 			}
 			return nil
 		}
-		total, err := runLint()
+		total, err := runLint(cmd.Context())
 		if err != nil {
 			return err
 		}
@@ -76,7 +77,10 @@ func isProjectScopedFile(file string) bool {
 
 // runLint checks the service the command runs in, or every service of the
 // project, prints the findings and returns how many there are.
-func runLint() (int, error) {
+func runLint(ctx context.Context) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	roots, single, err := updateScope()
 	if err != nil {
 		return 0, err
@@ -107,6 +111,9 @@ func runLint() (int, error) {
 	seen := map[findingKey]bool{}
 	total := 0
 	for i, root := range roots {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 		pd := ""
 		if i == 0 {
 			pd = projectDir // project-level checks run once

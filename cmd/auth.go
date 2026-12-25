@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/sezznaw/devkit/internal/gitlab"
 	"github.com/sezznaw/devkit/internal/hosts"
@@ -42,7 +41,7 @@ Run it again to replace the token.`,
 			token = strings.TrimSpace(b)
 		} else {
 			fmt.Printf("Personal access token for %s (scopes api, read_repository, write_repository): ", host)
-			b, err := term.ReadPassword(int(os.Stdin.Fd()))
+			b, err := readPasswordCtx(cmd.Context(), stdinFD())
 			fmt.Println()
 			if err != nil {
 				return fmt.Errorf("read token: %w", err)

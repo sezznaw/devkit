@@ -218,10 +218,10 @@ echo '. "$HOME/.devkit/env"' >> ~/.config/<你的 shell>/...   # 你的 shell �
 | `devkit lint` | 按团队规矩检查服务（`make lint` 跑的就是它），见上文 |
 | `devkit hooks` | 装 git pre-push 钩子：每次推送前跑 `make lint && make test`（和 CI 的 test 阶段一样；`--remove` 卸掉，`git push --no-verify` 跳过一次）。`ngs` 和 `update` 也会装 |
 | `devkit lock` | 把框架文件和生成物设为只读，编辑器会提示（`ngs`、`update`、`make gen` 都会做；`--unlock` 恢复，`--list` 列出文件，`-q` 是 Makefile 传的）。项目的 `kit-common/` 检出也一起锁。只是提醒：lint、钩子和 CI 仍然说了算 |
-| `devkit ai [工具...]` | 写你的 AI 编程工具启动时读的指针文件（CLAUDE.md、.cursorrules……），让它找到 `idl/AGENTS.md`，并把 skill（devkit 自带四个加项目 `idl/skills/` 里的）复制到 `.agents/skills/` 和 `.claude/skills/`。不带参数列出工具；`--all` 全写，`--clean` 删掉 devkit 写过的 |
+| `devkit ai [工具...]` | 写你的 AI 编程工具启动时读的指针文件（CLAUDE.md、.cursorrules……），让它找到 `idl/AGENTS.md`，并把 skill（devkit 自带四个加项目 `idl/skills/` 里的）复制到 `.agents/skills/` 和 `.claude/skills/`。已有的个人文件或个人同名 skill 默认拒绝覆盖（`--force` 显式替换）。不带参数列出工具；`--all` 全写，`--clean` 删掉 devkit 写过的 |
 | `devkit auth <gitlab-url>` | 在这台机器上保存一个 GitLab 个人访问令牌（交互式输入）：devkit 调 API、git 走 HTTPS、go 拉私有模块都用它（~/.devkit/hosts.yaml、~/.netrc、GOPRIVATE）。令牌要有 api、read_repository、write_repository 权限 |
 | `devkit takeover <服务>` | 从本机接管 dev 的一个服务：只有带 `X-Dev-Tag: <你的 tag>` 的请求会到本机这个实例（IDE 里打断点），其余照常走 dev；一条 ssh 隧道到节点，本地端口在监听时把本机实例注册进 Nacos，写一个标记文件让服务按 dev 配置、经隧道连中间件、不注册、不跑后台任务。停掉就回去。`takeover list` 看谁在接管。需要服务用上 kit-common 的 devroute（只在 `APP_ENV=dev` 开）和节点上的 `takeover` 账号（infra 配） |
-| `devkit tunnel` | 从本机连 dev 的中间件：和 takeover 同一条 ssh、只开正向转发（MySQL 13306、Valkey 16379、Nacos 18848、Kafka 19093……中间件 +10000、服务 +1000），部署用的凭据在终端打印一次、不落盘。在项目目录里跑，连的就是该项目的 dev；Ctrl+C 关闭 |
+| `devkit tunnel` | 从本机连 dev 的中间件：和 takeover 同一条 ssh、只开正向转发（MySQL 13306、Valkey 16379、Nacos 18848、Kafka 19093……中间件 +10000、服务 +1000），部署用的凭据在终端打印一次、不落盘；运行期在 `~/.devkit/forwards/<pid>.json` 登记转发端口以防本机服务误注册进共享 Nacos（只读连接需设 `nacos.register: false`）。在项目目录里跑，连的就是该项目的 dev；Ctrl+C 关闭 |
 | `devkit report` | 这次工作的事实汇总（Markdown，留几处给作者填）：改了哪些仓库和文件、提交与推送状态、IDL 新增的方法 / 结构体 / 错误码、lint 与测试结果、部署后检查有没有改。`--since 24h\|3d\|<提交号>`、`--no-run`、`--json` |
 | `devkit pull <项目>` | 把项目 GitLab 分组里你能看到的全部仓库扁平地克隆到 ./<项目>/ 并把目录设置好（devkit.yaml、go.work、kit-common/、钩子、只读锁、make tools）；再跑一次就是更新。第一次令牌不唯一或分组名和项目名不同时加 `--gitlab`、`--group` |
 | `devkit doctor` | 对照团队版本查看 git、Go、kitex、thriftgo、hz 的状态，并在本机的 Go 落后于同一版本的最新补丁时提醒（补丁版本都是安全修复）。`--fix` 安装缺失的工具，并替换版本不对的生成器 |
@@ -342,6 +342,6 @@ make build && make test && make lint
 export DEVKIT_REGISTRY_DIR=$PWD/../devkit-registry    # 使用本地模板
 ```
 
-推送 `vX.Y.Z` tag：GitHub Actions 运行 goreleaser，发布 `devkit_<os>_<arch>.tar.gz` 和 `checksums.txt`，`install.sh` 和 `self-update` 都从那里下载。打 tag 之前请等该提交的 `ci` 工作流通过，发布工作流本身不跑测试。
+推送 `vX.Y.Z` tag：GitHub Actions 先在该标签提交上完整运行 `ci.yml`（单测、`go vet`、`govulncheck` 与端到端测试），通过后才在最小写权限下运行 goreleaser 发布 `devkit_<os>_<arch>.tar.gz` 和 `checksums.txt`，供 `install.sh` 和 `self-update` 下载。打 tag 之前仍应先等 `main` 上的 `ci` 变绿，已打的 tag 从不移动。
 
 如果要 fork：GitHub 所有者 `sezznaw` 出现在 module 路径、`install.sh`、发布配置和默认 registry 里，`scripts/set-org.sh <你的GitHub用户名或组织名>` 可以一次性全部改掉。

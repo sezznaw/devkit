@@ -3,7 +3,7 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   # A release is built only from a commit that passes ci.yml, run here on the
   # tagged commit itself: tests, vet, the vulnerability check and the
@@ -16,11 +16,14 @@ jobs:
 
   goreleaser:
     needs: ci
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       # The newest patch release, as in ci.yml: the released binaries carry
       # this standard library.
       - uses: actions/setup-go@v5
@@ -46,8 +49,10 @@ jobs:
         with:
           path: devkit
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: sezznaw/devkit-registry
           path: devkit-registry
+          persist-credentials: false
       - run: python3 devkit-registry/scripts/check.py

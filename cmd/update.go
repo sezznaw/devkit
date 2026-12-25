@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -69,7 +70,7 @@ you are told to run devkit self-update first.`,
 			return fmt.Errorf("--version can only be used with exactly one component")
 		}
 		if updateFlags.force && !single {
-			if err := confirmForce(roots); err != nil {
+			if err := confirmForce(cmd.Context(), roots); err != nil {
 				return err
 			}
 		}
@@ -309,7 +310,7 @@ func updateOne(cmd *cobra.Command, in *installer.Installer, names []string, vars
 
 // confirmForce protects a project-wide --force: it lists the locally modified
 // managed files that are about to be overwritten and asks before doing it.
-func confirmForce(roots []string) error {
+func confirmForce(ctx context.Context, roots []string) error {
 	var files []string
 	for _, root := range roots {
 		m, err := manifest.Load(root)
@@ -339,7 +340,11 @@ func confirmForce(roots []string) error {
 		return errors.New("refusing to overwrite them without confirmation; pass --yes to proceed")
 	}
 	fmt.Print("Continue? [y/N] ")
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, err := readLineCtx(ctx, bufio.NewReader(os.Stdin))
+	if err != nil {
+		fmt.Println()
+		return err
+	}
 	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 		return errors.New("aborted")
 	}

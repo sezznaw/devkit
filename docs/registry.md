@@ -5,9 +5,10 @@ devkit config, `owner/repo`). devkit reads it through the GitHub API (raw
 files and tarballs), so no git clone is needed on the user's machine. Public
 repositories work without a token; private ones need `github_token`.
 
-A component is a versioned tree of template files. Today there is one,
-`kitex-service`, the whole-project template behind `devkit ngs`; `devkit.yaml`
-can select another with `component: <name>`.
+A component is a versioned tree of template files. Today there are two
+whole-service templates: `kitex-service` (behind `devkit ngs`) and
+`hertz-service` (behind `devkit nas`, HTTP API gateway); `devkit.yaml` can
+select another RPC template with `component: <name>`.
 
 ```
 registry.json                         index of latest versions (read from `main`)
@@ -20,6 +21,10 @@ components/
       ...
     idl/                              written into the project's IDL checkout
       {{.Service}}/{{.Service}}.thrift.tmpl
+  hertz-service/
+    component.json
+    files/
+    idl/
 ```
 
 ## registry.json
@@ -133,9 +138,17 @@ existing file. This is how `kitex-service` seeds `idl/<service>/<service>.thrift
 
 ## Publishing a version
 
-1. Edit the component and bump `version` in its `component.json`.
-2. Update `registry.json` on `main` with the same version.
-3. Tag the commit `<name>/v<version>`, e.g. `kitex-service/v0.2.0`, and push the tag.
+Always publish through `scripts/publish.sh` in `devkit-registry` (never push
+`main` or component tags by hand):
+
+1. Edit the component's files, bump `version` in its `component.json` with a
+   matching `changelog` entry, and update `registry.json` to the same version.
+2. Run `python3 scripts/check.py` (and `scripts/e2e.sh` when template behaviour
+   changed), commit, and push the commit to a branch
+   (`git push origin HEAD:refs/heads/next`) so CI runs on it.
+3. Run `./scripts/publish.sh` (`--dry-run` previews what would be pushed): it
+   verifies `scripts/check.py` and the commit's GitHub checks, then atomically
+   moves `main` and pushes `<component>/v<version>` for every new version.
 
 Tags are immutable: devkit caches every fetched version under
 `~/.devkit/cache/<name>/<version>` and never re-downloads it.

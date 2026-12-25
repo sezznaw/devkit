@@ -56,12 +56,16 @@ func (c *Client) apiBase() string { return c.api }
 func (c *Client) rawBase() string { return c.raw }
 
 func (c *Client) do(ctx context.Context, u, accept string) (*http.Response, error) {
+	return c.doWithToken(ctx, u, accept, c.token)
+}
+
+func (c *Client) doWithToken(ctx context.Context, u, accept, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
@@ -70,6 +74,15 @@ func (c *Client) do(ctx context.Context, u, accept string) (*http.Response, erro
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && token != "" {
+		resp.Body.Close()
+		// A stale token in ~/.devkit/config.yaml otherwise blocks public
+		// repositories as well; retry anonymously once before reporting 401.
+		if anonResp, anonErr := c.doWithToken(ctx, u, accept, ""); anonErr == nil {
+			return anonResp, nil
+		}
+		return nil, fmt.Errorf("github: GET %s: 401 Unauthorized: the configured github_token was rejected (expired or revoked); update it with `devkit config set github_token <token>` or remove github_token from ~/.devkit/config.yaml", u)
 	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

@@ -10,7 +10,7 @@ import (
 func lintIn(t *testing.T, dir string) (out string, n int, err error) {
 	t.Helper()
 	t.Chdir(dir)
-	out = capture(t, func() { n, err = runLint() })
+	out = capture(t, func() { n, err = runLint(t.Context()) })
 	return out, n, err
 }
 

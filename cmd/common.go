@@ -17,16 +17,6 @@ import (
 	"github.com/sezznaw/devkit/internal/workspace"
 )
 
-// newInstaller locates the service the current directory belongs to and loads
-// config, manifest and registry source for it.
-func newInstaller(force, skipHooks bool) (*installer.Installer, error) {
-	root, err := project.FindRoot(".")
-	if err != nil {
-		return nil, err
-	}
-	return newInstallerAt(root, force, skipHooks)
-}
-
 // newInstallerAt builds an installer for the service rooted at root.
 func newInstallerAt(root string, force, skipHooks bool) (*installer.Installer, error) {
 	cfg, err := config.Load()
